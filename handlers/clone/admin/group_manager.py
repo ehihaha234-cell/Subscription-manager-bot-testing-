@@ -32,6 +32,16 @@ def _parse_duration(text):
 
 def selected(context): return int(context.user_data.get('gm_group_id') or 0)
 
+async def _safe_answer(q, text=None, *, show_alert=False):
+    try:
+        if text is None:
+            await q.answer()
+        else:
+            await q.answer(text, show_alert=show_alert)
+    except Exception:
+        # The central admin callback router may already have acknowledged it.
+        pass
+
 
 GROUP_VARIABLES = (
     "{ID} = user ID\n"
@@ -297,9 +307,7 @@ async def delete_commands_page(q, settings):
 
 async def handle(self,update,context,q,owner,staff,a,role):
     if not a.startswith('gm_'): return False
-    if role not in {'seller','admin'}: await q.answer('Only the seller or Admin can manage groups.',show_alert=True); return True
-    try: await q.answer()
-    except Exception: pass
+    if role not in {'seller','admin'}: await _safe_answer(q, 'Only the seller or Admin can manage groups.', show_alert=True); return True
     context.user_data.pop('gm_input', None)
     if a=='gm_home': await groups_home(q,owner); return True
     if a.startswith('gm_select_'):
@@ -352,7 +360,7 @@ async def handle(self,update,context,q,owner,staff,a,role):
         for key,label,description in categories:
             cfg=d.get(key) or {}
             action=str(cfg.get('action','off') or 'off').title()
-            summary.append(f"{description}\\n└ {action}")
+            summary.append(f"{description}\n└ {action}")
         rows=[
             [
                 InlineKeyboardButton(("» " if selected=="channels" else "")+"📣 Channels"+(" «" if selected=="channels" else ""),callback_data='gm_as_fw_cat.channels'),
@@ -363,14 +371,14 @@ async def handle(self,update,context,q,owner,staff,a,role):
                 InlineKeyboardButton(("» " if selected=="bots" else "")+"🤖 Bots"+(" «" if selected=="bots" else ""),callback_data='gm_as_fw_cat.bots')
             ],
         ]
-        text=("📩 Forwarding\\nSelect punishment for users who forward messages in the group.\\n\\n"
-              "Forward from groups option blocks messages written by an anonymous administrator of another group and forwarded to this group.\\n\\n"
+        text=("📩 Forwarding\nSelect punishment for users who forward messages in the group.\n\n"
+              "Forward from groups option blocks messages written by an anonymous administrator of another group and forwarded to this group.\n\n"
               + "\\n".join(summary))
         if selected in {'channels','groups','users','bots'}:
             cfg=d.get(selected) or {}
             action=str(cfg.get('action','off') or 'off').lower()
             title={'channels':'📣 Channels','groups':'👥 Groups','users':'👤 Users','bots':'🤖 Bots'}[selected]
-            text += f"\\n\\n━━━━━━━━━━━━\\n{title} — Punishment: {action.title()}\\nDelete Messages: {'ON ✅' if cfg.get('delete') else 'OFF ❌'}"
+            text += f"\n\n━━━━━━━━━━━━\n{title} — Punishment: {action.title()}\nDelete Messages: {'ON ✅' if cfg.get('delete') else 'OFF ❌'}"
             rows += _action_rows(f'gm_as_fw_cat_action.{selected}',action)
             rows.append([InlineKeyboardButton(f"🗑 Delete Messages {'✅' if cfg.get('delete') else '❌'}",callback_data=f'gm_as_fw_cat_delete.{selected}')])
         rows.append([InlineKeyboardButton('⬅ Back',callback_data='gm_as')])
@@ -393,7 +401,7 @@ async def handle(self,update,context,q,owner,staff,a,role):
         await q.edit_message_text(f"🔗 TOTAL LINKS BLOCK\nChoose the punishment for those who send any kind of link.\n\nPenalty: {act.title()}\nDeletion: {'Yes ✅' if d.get('delete') else 'No ❌'}",reply_markup=kb(rows)); return True
 
     if a=='gm_exceptions':
-        await q.answer('Exceptions will be added in the next refinement.',show_alert=True); return True
+        await _safe_answer(q, 'Exceptions will be added in the next refinement.', show_alert=True); return True
 
     if a.startswith('gm_as_tg_action.'):
         await set_protection(owner,gid,'anti_spam.telegram_links.action',a.rsplit('.',1)[1]); return await handle(self,update,context,q,owner,staff,'gm_as_tg',role)
@@ -491,20 +499,20 @@ async def handle(self,update,context,q,owner,staff,a,role):
         return True
     if a=='gm_welcome_seetext':
         if not item.get('text'):
-            await q.answer('No text added.', show_alert=True)
+            await _safe_answer(q, 'No text added.', show_alert=True)
             return True
         await q.message.reply_text(item.get('text') or '', parse_mode='HTML')
         return True
     if a=='gm_welcome_seemedia':
         media=item.get('media') or []
         if not media and not item.get('media_file_id'):
-            await q.answer('No media added.', show_alert=True)
+            await _safe_answer(q, 'No media added.', show_alert=True)
             return True
         await preview(q,context,owner,{**item,'text':'','buttons':[]},'Group Welcome Media')
         return True
     if a=='gm_welcome_seebuttons':
         if not item.get('buttons'):
-            await q.answer('No buttons added.', show_alert=True)
+            await _safe_answer(q, 'No buttons added.', show_alert=True)
             return True
         # Header contains the exact configured title/target syntax. Under it,
         # show only the real button preview; no Add More/Delete controls.
@@ -526,23 +534,23 @@ async def handle(self,update,context,q,owner,staff,a,role):
     if a.startswith('gm_ar_') and a not in {'gm_ar_add'}:
         rest=a[len('gm_ar_'):]; parts=rest.rsplit('_',1); rid=parts[0]; action=parts[1] if len(parts)>1 and parts[1] in {'text','media','buttons','preview','toggle','rmtext','rmbuttons','seetext','seemedia','seebuttons'} else 'open'; rid=rest if action=='open' else rid
         ar=await get_auto_reply(owner,gid,rid)
-        if not ar: await q.answer('Auto Reply not found.',show_alert=True); return True
+        if not ar: await _safe_answer(q, 'Auto Reply not found.', show_alert=True); return True
         if action=='open': await q.edit_message_text(group_editor_header('💬 Group Auto Reply', ar.get('keyword',''), ar), reply_markup=group_editor_keyboard(f'gm_ar_{rid}', ar, back_callback='gm_auto')); return True
         if action=='toggle': ar['enabled']=not ar.get('enabled',True); await save_auto_reply(owner,gid,ar); q.data=f'gm_ar_{rid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
         if action=='text': context.user_data['gm_input']=f'ar_{rid}_text'; await q.edit_message_text(group_text_prompt('Group Auto Reply'),reply_markup=group_input_keyboard(f'gm_ar_{rid}',remove_callback=f'gm_ar_{rid}_rmtext',remove_label='Remove message')); return True
         if action=='media': context.user_data['gm_input']=f'ar_{rid}_media'; await q.edit_message_text(editor_media_prompt('Group Auto Reply Media'),reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data=f'gm_ar_{rid}')]])); return True
         if action=='buttons': context.user_data['gm_input']=f'ar_{rid}_buttons'; await q.edit_message_text(group_buttons_prompt(),reply_markup=group_input_keyboard(f'gm_ar_{rid}',remove_callback=f'gm_ar_{rid}_rmbuttons',remove_label='Remove Keyboard')); return True
-        if action=='rmtext': ar['text']=''; await save_auto_reply(owner,gid,ar); await q.answer('Auto Reply message removed.'); q.data=f'gm_ar_{rid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
-        if action=='rmbuttons': ar['buttons']=[]; await save_auto_reply(owner,gid,ar); await q.answer('Auto Reply keyboard removed.'); q.data=f'gm_ar_{rid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
+        if action=='rmtext': ar['text']=''; await save_auto_reply(owner,gid,ar); await _safe_answer(q, 'Auto Reply message removed.'); q.data=f'gm_ar_{rid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
+        if action=='rmbuttons': ar['buttons']=[]; await save_auto_reply(owner,gid,ar); await _safe_answer(q, 'Auto Reply keyboard removed.'); q.data=f'gm_ar_{rid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
         if action=='seetext':
-            if not ar.get('text'): await q.answer('No text added.', show_alert=True); return True
+            if not ar.get('text'): await _safe_answer(q, 'No text added.', show_alert=True); return True
             await q.message.reply_text(ar.get('text') or '', parse_mode='HTML'); return True
         if action=='seemedia':
             media=ar.get('media') or []
-            if not media and not ar.get('media_file_id'): await q.answer('No media added.', show_alert=True); return True
+            if not media and not ar.get('media_file_id'): await _safe_answer(q, 'No media added.', show_alert=True); return True
             await preview(q,context,owner,{**ar,'text':'','buttons':[]},'Auto Reply Media'); return True
         if action=='seebuttons':
-            if not ar.get('buttons'): await q.answer('No buttons added.', show_alert=True); return True
+            if not ar.get('buttons'): await _safe_answer(q, 'No buttons added.', show_alert=True); return True
             markup=build_group_keyboard(ar.get('buttons'),item_key='a'+str(ar.get('id') or ''),preview_group_id=gid)
             saved=group_buttons_saved_text(ar.get('buttons'))
             await q.message.reply_text(saved or 'Choose an option:', reply_markup=markup, disable_web_page_preview=True); return True
@@ -559,17 +567,17 @@ async def handle(self,update,context,q,owner,staff,a,role):
         if action=='text': context.user_data['gm_input']=f'tpl_{tid}_text'; await q.edit_message_text(group_text_prompt('Group Reply Template'),reply_markup=group_input_keyboard(f'gm_tpl_{tid}',remove_callback=f'gm_tpl_{tid}_rmtext',remove_label='Remove message')); return True
         if action=='media': context.user_data['gm_input']=f'tpl_{tid}_media'; await q.edit_message_text(editor_media_prompt('Group Reply Template Media'),reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data=f'gm_tpl_{tid}')]])); return True
         if action=='buttons': context.user_data['gm_input']=f'tpl_{tid}_buttons'; await q.edit_message_text(group_buttons_prompt(),reply_markup=group_input_keyboard(f'gm_tpl_{tid}',remove_callback=f'gm_tpl_{tid}_rmbuttons',remove_label='Remove Keyboard')); return True
-        if action=='rmtext': it['text']=''; await save_template(owner,gid,it); await q.answer('Reply Template message removed.'); q.data=f'gm_tpl_{tid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
-        if action=='rmbuttons': it['buttons']=[]; await save_template(owner,gid,it); await q.answer('Reply Template keyboard removed.'); q.data=f'gm_tpl_{tid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
+        if action=='rmtext': it['text']=''; await save_template(owner,gid,it); await _safe_answer(q, 'Reply Template message removed.'); q.data=f'gm_tpl_{tid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
+        if action=='rmbuttons': it['buttons']=[]; await save_template(owner,gid,it); await _safe_answer(q, 'Reply Template keyboard removed.'); q.data=f'gm_tpl_{tid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
         if action=='seetext':
-            if not it.get('text'): await q.answer('No text added.', show_alert=True); return True
+            if not it.get('text'): await _safe_answer(q, 'No text added.', show_alert=True); return True
             await q.message.reply_text(it.get('text') or '', parse_mode='HTML'); return True
         if action=='seemedia':
             media=it.get('media') or []
-            if not media and not it.get('media_file_id'): await q.answer('No media added.', show_alert=True); return True
+            if not media and not it.get('media_file_id'): await _safe_answer(q, 'No media added.', show_alert=True); return True
             await preview(q,context,owner,{**it,'text':'','buttons':[]},'Reply Template Media'); return True
         if action=='seebuttons':
-            if not it.get('buttons'): await q.answer('No buttons added.', show_alert=True); return True
+            if not it.get('buttons'): await _safe_answer(q, 'No buttons added.', show_alert=True); return True
             markup=build_group_keyboard(it.get('buttons'),item_key='t'+str(it.get('id') or ''),preview_group_id=gid)
             saved=group_buttons_saved_text(it.get('buttons'))
             await q.message.reply_text(saved or 'Choose an option:', reply_markup=markup, disable_web_page_preview=True); return True
@@ -590,7 +598,7 @@ async def handle(self,update,context,q,owner,staff,a,role):
             rows=[[InlineKeyboardButton(f"{mark(s.get('ignore_admins'))} Ignore Admins",callback_data='gm_set_ignore_admins')],[InlineKeyboardButton(f"{mark(s.get('ignore_owner'))} Ignore Owner",callback_data='gm_set_ignore_owner')]]; title='🛡 Safety Settings'
         rows.append([InlineKeyboardButton('⬅ Back',callback_data='gm_group')]); await q.edit_message_text(title+'\n\nSettings apply only to this selected group.',reply_markup=kb(rows)); return True
     if a in {'gm_dc_admin_label','gm_dc_user_label'}:
-        await q.answer(); return True
+        await _safe_answer(q); return True
     if a=='gm_dc_admin_toggle':
         st=await get_moderation(owner,gid); cur=bool((st.get('delete_commands') or {}).get('admins'))
         st=await set_moderation_value(owner,gid,'delete_commands.admins',not cur)
