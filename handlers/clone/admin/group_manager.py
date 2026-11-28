@@ -341,14 +341,32 @@ async def handle(self,update,context,q,owner,staff,a,role):
 
     if a=='gm_as_fw':
         p=await get_protection(owner,gid); d=p['anti_spam']['forwarding']
+        categories=(("channels","📣 Forwards from channels"),("groups","👥 Groups"),("users","👤 Users"),("bots","🤖 Bots"))
+        summary=[]
+        for key,label in categories:
+            cfg=d.get(key) or {}
+            summary.append(f"{label}\n└ {str(cfg.get('action','off') or 'off').title()}")
         rows=[
-            [InlineKeyboardButton(f"📣 Channels {'✅' if d.get('channels') else '❌'}",callback_data='gm_as_fw_toggle.channels'),InlineKeyboardButton(f"👥 Groups {'✅' if d.get('groups') else '❌'}",callback_data='gm_as_fw_toggle.groups')],
-            [InlineKeyboardButton(f"👤 Users {'✅' if d.get('users') else '❌'}",callback_data='gm_as_fw_toggle.users'),InlineKeyboardButton(f"🤖 Bots {'✅' if d.get('bots') else '❌'}",callback_data='gm_as_fw_toggle.bots')],
-            *_action_rows('gm_as_fw_action',d.get('action','off')),
-            [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete') else '❌'}",callback_data='gm_as_fw_delete')],
-            [InlineKeyboardButton('⬅ Back',callback_data='gm_as'),InlineKeyboardButton('☀️ Exceptions',callback_data='gm_exceptions')],
+            [InlineKeyboardButton("📣 Channels",callback_data='gm_as_fw_cat.channels'),InlineKeyboardButton("👥 Groups",callback_data='gm_as_fw_cat.groups')],
+            [InlineKeyboardButton("👤 Users",callback_data='gm_as_fw_cat.users'),InlineKeyboardButton("🤖 Bots",callback_data='gm_as_fw_cat.bots')],
+            [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
         ]
-        await q.edit_message_text("📩 Forwarding\nSelect punishment for users who forward messages in the group.",reply_markup=kb(rows)); return True
+        text=("📩 Forwarding\nSelect punishment for users who forward messages in the group.\n\n"
+              "Forward from groups option blocks messages written by an anonymous administrator of another group and forwarded to this group.\n\n"
+              + "\n\n".join(summary))
+        await q.edit_message_text(text,reply_markup=kb(rows)); return True
+
+    if a.startswith('gm_as_fw_cat.'):
+        category=a.rsplit('.',1)[1]
+        if category not in {'channels','groups','users','bots'}: return True
+        p=await get_protection(owner,gid); d=p['anti_spam']['forwarding'].get(category) or {}
+        action=str(d.get('action','off') or 'off').lower()
+        title={'channels':'📣 Channels','groups':'👥 Groups','users':'👤 Users','bots':'🤖 Bots'}[category]
+        rows=_action_rows(f'gm_as_fw_cat_action.{category}',action)+[
+            [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete') else '❌'}",callback_data=f'gm_as_fw_cat_delete.{category}')],
+            [InlineKeyboardButton('⬅ Back',callback_data='gm_as_fw')],
+        ]
+        await q.edit_message_text(f"📩 Forwarding — {title}\nSelect punishment for this forwarding category.\n\nPunishment: {action.title()}\nDelete Messages: {'ON ✅' if d.get('delete') else 'OFF ❌'}",reply_markup=kb(rows)); return True
 
     if a=='gm_as_quote':
         p=await get_protection(owner,gid); d=p['anti_spam']['quote']
@@ -378,12 +396,19 @@ async def handle(self,update,context,q,owner,staff,a,role):
     if a=='gm_as_tg_bots':
         p=await get_protection(owner,gid); await set_protection(owner,gid,'anti_spam.telegram_links.bots_antispam',not p['anti_spam']['telegram_links'].get('bots_antispam')); return await handle(self,update,context,q,owner,staff,'gm_as_tg',role)
 
-    if a.startswith('gm_as_fw_toggle.'):
-        key=a.rsplit('.',1)[1]; p=await get_protection(owner,gid); await set_protection(owner,gid,f'anti_spam.forwarding.{key}',not p['anti_spam']['forwarding'].get(key)); return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
-    if a.startswith('gm_as_fw_action.'):
-        await set_protection(owner,gid,'anti_spam.forwarding.action',a.rsplit('.',1)[1]); return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
-    if a=='gm_as_fw_delete':
-        p=await get_protection(owner,gid); await set_protection(owner,gid,'anti_spam.forwarding.delete',not p['anti_spam']['forwarding'].get('delete')); return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
+    if a.startswith('gm_as_fw_cat_action.'):
+        parts=a.split('.')
+        category=parts[1] if len(parts)>1 else ''
+        action=parts[2] if len(parts)>2 else ''
+        if category in {'channels','groups','users','bots'} and action in {'off','warn','kick','mute','ban'}:
+            await set_protection(owner,gid,f'anti_spam.forwarding.{category}.action',action)
+        return await handle(self,update,context,q,owner,staff,f'gm_as_fw_cat.{category}',role)
+    if a.startswith('gm_as_fw_cat_delete.'):
+        category=a.rsplit('.',1)[1]
+        if category in {'channels','groups','users','bots'}:
+            p=await get_protection(owner,gid); current=bool(p['anti_spam']['forwarding'][category].get('delete'))
+            await set_protection(owner,gid,f'anti_spam.forwarding.{category}.delete',not current)
+        return await handle(self,update,context,q,owner,staff,f'gm_as_fw_cat.{category}',role)
 
     if a.startswith('gm_as_quote_action.'):
         await set_protection(owner,gid,'anti_spam.quote.action',a.rsplit('.',1)[1]); return await handle(self,update,context,q,owner,staff,'gm_as_quote',role)
