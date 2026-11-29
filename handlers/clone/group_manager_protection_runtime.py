@@ -49,8 +49,11 @@ async def _punish(bot, owner, chat_id, user, action, *, warn_cfg, reason, reply_
         return
 
     if action=="warn":
+        # Warning count has its own expiry; it is independent of the
+        # punishment duration selected for the threshold action.
+        warn_expiry = warn_cfg.get("warn_duration_seconds") or duration_seconds or None
         try:
-            count=await increment_warn(owner,chat_id,user.id,expires_seconds=duration_seconds)
+            count=await increment_warn(owner,chat_id,user.id,expires_seconds=warn_expiry)
         except TypeError:
             count=await increment_warn(owner,chat_id,user.id)
         except Exception:
@@ -71,7 +74,14 @@ async def _punish(bot, owner, chat_id, user, action, *, warn_cfg, reason, reply_
         if count < max_warns:
             return
         action=str(warn_cfg.get("action") or "mute").lower()
-        duration_seconds=int(warn_cfg.get("mute_minutes",30) or 30)*60
+        if action == "mute":
+            duration_seconds=int(warn_cfg.get("mute_duration_seconds") or int(warn_cfg.get("mute_minutes",30) or 30)*60)
+        elif action == "ban":
+            duration_seconds=int(warn_cfg.get("ban_duration_seconds") or 86400)
+        elif action == "kick":
+            duration_seconds=0
+        else:
+            duration_seconds=0
         try:
             await clear_warn(owner,chat_id,user.id)
         except Exception:
