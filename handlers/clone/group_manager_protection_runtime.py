@@ -397,36 +397,56 @@ async def group_manager_protection_message(update:Update, context:ContextTypes.D
                 )
             return
 
-    # Telegram Links: deletion and punishment are intentionally independent.
-    # "Penalty: Off" must disable only warn/mute/kick/ban; it must NOT disable
-    # link detection or "Delete Messages".  The previous action!=off guard made
-    # the UI show Deletion ON while Telegram deep-links (including ?startgroup=)
-    # were silently allowed.
+    # Telegram Links: punishment, deletion and the two detection switches
+    # are independent.  This allows delete-only, punish-only and both modes.
     tg=spam.get("telegram_links") or {}
     if text:
-        is_tg=bool(re.search(
-            r"(?i)(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/",
+        tg_urls = re.findall(
+            r"(?i)(?:https?://)?(?:t\\.me|telegram\\.me|telegram\\.dog)/([A-Za-z0-9_+/-]+)",
+            text,
+        )
+        mentions = re.findall(r"(?<![\\w])@([A-Za-z0-9_]{5,})", text)
+        usernames = [u for u in tg_urls if re.fullmatch(r"[A-Za-z0-9_]{5,}", u)]
+        all_names = usernames + mentions
+        bot_names = [name for name in all_names if name.lower().endswith("bot")]
+        person_names = [name for name in all_names if not name.lower().endswith("bot")]
+
+        # Direct Telegram invite/deep links are covered by the core Telegram
+        # link detector. Username and bot switches additionally classify
+        # public account mentions and t.me/<username> links separately.
+        generic_tg_link = bool(re.search(
+            r"(?i)(?:https?://)?(?:t\\.me|telegram\\.me|telegram\\.dog)/",
             text,
         ))
-        if tg.get("username_antispam") and re.search(r"(?<!\w)@[A-Za-z0-9_]{5,}",text):
-            is_tg=True
-        if tg.get("bots_antispam") and re.search(r"(?i)(?:t\.me/|@)[A-Za-z0-9_]*bot\b",text):
-            is_tg=True
+        username_hit = bool(tg.get("username_antispam") and person_names)
+        bot_hit = bool(tg.get("bots_antispam") and bot_names)
+        action = str(tg.get("action", "off") or "off").lower()
+        delete = bool(tg.get("delete", False))
+        detected = generic_tg_link or username_hit or bot_hit
 
-        # Run when at least one Telegram protection action is configured.
-        # This keeps the feature dormant when everything is OFF, while allowing
-        # delete-only moderation with Penalty set to Off.
-        tg_action=str(tg.get("action","off") or "off").lower()
-        tg_delete=bool(tg.get("delete",False))
-        tg_enabled=bool(tg.get("username_antispam") or tg.get("bots_antispam") or tg_delete or tg_action!="off")
-        if tg_enabled and is_tg:
-            if tg_delete:
-                await _delete_ids(context.bot,chat.id,[m.message_id])
-            if tg_action!="off":
+        if detected and (delete or action != "off"):
+            if delete:
+                await _delete_ids(context.bot, chat.id, [m.message_id])
+            if action != "off":
+                duration_key = {
+                    "warn": "warn_duration_seconds",
+                    "mute": "mute_duration_seconds",
+                    "ban": "ban_duration_seconds",
+                }.get(action)
+                default_duration = 86400 if action == "warn" else 1800
+                duration_seconds = (
+                    int(tg.get(duration_key, default_duration) or default_duration)
+                    if duration_key else None
+                )
+                action_warns = dict(warns or {})
+                if action == "warn" and duration_seconds:
+                    action_warns["warn_duration_seconds"] = duration_seconds
                 await _punish(
-                    context.bot,owner,chat.id,user,tg_action,
-                    warn_cfg=warns,reason="Telegram link",
-                    reply_to=None if tg_delete else m.message_id,
+                    context.bot, owner, chat.id, user, action,
+                    warn_cfg=action_warns,
+                    reason="Telegram link or username",
+                    reply_to=None if delete else m.message_id,
+                    duration_seconds=duration_seconds,
                 )
             return
 
