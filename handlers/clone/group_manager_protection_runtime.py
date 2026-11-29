@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 FLOOD = defaultdict(lambda: deque(maxlen=50))
 ADMIN_CACHE = {}
 STAFF_CACHE = {}
-URL_RE = re.compile(r"(?i)(?:https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/|@[A-Za-z0-9_]{5,})")
+URL_RE = re.compile(r"(?i)(?:\b(?:https?://|ftp://|tg://|www\.)[^\s<>]+|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[0-9]+)?(?:/[^\s<>]*)?|\b(?:t\.me|telegram\.me|telegram\.dog)/[^\s<>]+)")
 
 async def _is_chat_admin(bot, chat_id, user_id):
     key=(int(chat_id),int(user_id))
@@ -451,7 +451,29 @@ async def group_manager_protection_message(update:Update, context:ContextTypes.D
             return
 
     total=spam.get("total_links") or {}
-    if total.get("action","off")!="off" and text and URL_RE.search(text):
-        if total.get("delete",False): await _delete_ids(context.bot,chat.id,[m.message_id])
-        await _punish(context.bot,owner,chat.id,user,total.get("action"),warn_cfg=warns,reason="Link",reply_to=m.message_id)
+    total_action=str(total.get("action","off") or "off").lower()
+    total_delete=bool(total.get("delete",False))
+    if text and URL_RE.search(text) and (total_action!="off" or total_delete):
+        if total_delete:
+            await _delete_ids(context.bot,chat.id,[m.message_id])
+        if total_action!="off":
+            duration_key={
+                "warn":"warn_duration_seconds",
+                "mute":"mute_duration_seconds",
+                "ban":"ban_duration_seconds",
+            }.get(total_action)
+            default_duration=86400 if total_action=="warn" else 1800
+            duration_seconds=(
+                int(total.get(duration_key,default_duration) or default_duration)
+                if duration_key else None
+            )
+            action_warns=dict(warns or {})
+            if total_action=="warn" and duration_seconds:
+                action_warns["warn_duration_seconds"]=duration_seconds
+            await _punish(
+                context.bot,owner,chat.id,user,total_action,
+                warn_cfg=action_warns,reason="Link",
+                reply_to=None if total_delete else m.message_id,
+                duration_seconds=duration_seconds,
+            )
         return
