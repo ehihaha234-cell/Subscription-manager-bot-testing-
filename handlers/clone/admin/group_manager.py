@@ -375,7 +375,7 @@ async def handle(self,update,context,q,owner,staff,a,role):
         ]
         await q.edit_message_text(
             f"📘 Telegram links\nFrom this menu you can set a punishment for users who send Telegram links, usernames or bot mentions.\n\n"
-            f"Penalty: {act.title()}\\nDeletion: {'Yes ✅' if d.get('delete') else 'No ❌'}",
+            f"Penalty: {act.title()}\nDeletion: {'Yes ✅' if d.get('delete') else 'No ❌'}",
             reply_markup=kb(rows)
         ); return True
 
