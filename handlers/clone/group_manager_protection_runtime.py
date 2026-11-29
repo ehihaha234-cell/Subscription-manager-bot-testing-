@@ -369,20 +369,13 @@ async def group_manager_protection_message(update:Update, context:ContextTypes.D
         # human user who performed the forwarding.  The normal destination admin
         # exemption above already handles admins forwarding regular user-origin
         # messages.
-        category_cfg=fw.get(ftype) or {}
-        # Deletion and punishment are independent: Off + Delete ON removes
-        # the forwarded message without warning/kicking/muting/banning.
-        action=str(category_cfg.get("action","off") or "off").lower()
-        should_delete=bool(category_cfg.get("delete",False))
-        if should_delete or action!="off":
-            if should_delete:
+        if fw.get(ftype) and fw.get("action","off")!="off":
+            if fw.get("delete",False):
                 await _delete_ids(context.bot,chat.id,[m.message_id])
-            if action!="off":
-                await _punish(
-                    context.bot,owner,chat.id,user,action,
-                    warn_cfg=warns,reason="Forwarded message",
-                    reply_to=None if should_delete else m.message_id
-                )
+            await _punish(
+                context.bot,owner,chat.id,user,fw.get("action"),
+                warn_cfg=warns,reason="Forwarded message",reply_to=m.message_id
+            )
             return
 
     # Telegram Links: deletion and punishment are intentionally independent.

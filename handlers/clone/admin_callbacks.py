@@ -164,23 +164,6 @@ class CloneAdminCallbacksMixin:
             await q.answer("Only the seller can manage staff.", show_alert=True)
             return
         for handler in _ADMIN_HANDLERS:
-            try:
-                if await handler.handle(self, update, context, q, owner, staff_record, action, role):
-                    return
-            except Exception as exc:
-                # Keep one broken feature callback from taking down the whole
-                # Group Manager navigation. The Telegram callback is already
-                # acknowledged above, so report the actual exception in chat.
-                logger.exception(
-                    "Clone admin callback failed owner=%s user=%s action=%s handler=%s",
-                    owner, getattr(update.effective_user, "id", None), action,
-                    getattr(handler, "__name__", repr(handler)),
-                )
-                try:
-                    await q.message.reply_text(
-                        f"⚠️ This feature could not be opened.\n\n{type(exc).__name__}: {str(exc)[:250]}"
-                    )
-                except Exception:
-                    pass
+            if await handler.handle(self, update, context, q, owner, staff_record, action, role):
                 return
         await q.answer("Button action not found", show_alert=True)
