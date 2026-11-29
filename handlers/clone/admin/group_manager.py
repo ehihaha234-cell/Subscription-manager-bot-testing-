@@ -698,16 +698,34 @@ async def handle(self,update,context,q,owner,staff,a,role):
         ar=await get_auto_reply(owner,gid,rid)
         if not ar: await q.answer('Auto Reply not found.',show_alert=True); return True
         if action=='open': await q.edit_message_text(group_editor_header('💬 Group Auto Reply', ar.get('keyword',''), ar), reply_markup=group_editor_keyboard(f'gm_ar_{rid}', ar, back_callback='gm_auto')); return True
-        if action=='toggle': ar['enabled']=not ar.get('enabled',True); await save_auto_reply(owner,gid,ar); q.data=f'gm_ar_{rid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
+        if action=='toggle':
+            ar['enabled'] = not ar.get('enabled', True)
+            await save_auto_reply(owner, gid, ar)
+            await q.answer('Auto Reply enabled.' if ar['enabled'] else 'Auto Reply disabled.')
+            await q.edit_message_text(
+                group_editor_header('💬 Group Auto Reply', ar.get('keyword', ''), ar),
+                reply_markup=group_editor_keyboard(f'gm_ar_{rid}', ar, back_callback='gm_auto'),
+            )
+            return True
         if action=='remove':
-            await delete_auto_reply(owner,gid,rid)
-            context.user_data.pop('gm_input',None)
+            await delete_auto_reply(owner, gid, rid)
+            context.user_data.pop('gm_input', None)
             await q.answer('Auto Reply removed.')
-            q.data='gm_auto'
-            return await handle(self,update,context,q,owner,staff,q.data,role)
+            items = await list_auto_replies(owner, gid)
+            rows = [[InlineKeyboardButton(f"💬 {x.get('keyword','Keyword')}", callback_data=f"gm_ar_{x['id']}")] for x in items]
+            rows += [[InlineKeyboardButton('➕ Add Keyword', callback_data='gm_ar_add')],
+                     [InlineKeyboardButton('⬅ Back', callback_data='gm_group')]]
+            await q.edit_message_text(
+                '💬 Group Auto Reply\n\nKeyword replies are saved only for this selected group.',
+                reply_markup=kb(rows),
+            )
+            return True
         if action=='keyword':
-            context.user_data['gm_input']=f'ar_{rid}_keyword'
-            await q.edit_message_text('✏️ Change Auto Reply Keyword\\n\\nSend the new keyword or phrase.',reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data=f'gm_ar_{rid}')]]))
+            context.user_data['gm_input'] = f'ar_{rid}_keyword'
+            await q.edit_message_text(
+                '✏️ Change Auto Reply Keyword\n\nSend the new keyword or phrase.',
+                reply_markup=kb([[InlineKeyboardButton('⬅ Back', callback_data=f'gm_ar_{rid}')]]),
+            )
             return True
         if action=='text': context.user_data['gm_input']=f'ar_{rid}_text'; await q.edit_message_text(group_text_prompt('Group Auto Reply'),reply_markup=group_input_keyboard(f'gm_ar_{rid}',remove_callback=f'gm_ar_{rid}_rmtext',remove_label='Remove message')); return True
         if action=='media': context.user_data['gm_input']=f'ar_{rid}_media'; await q.edit_message_text(editor_media_prompt('Group Auto Reply Media'),reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data=f'gm_ar_{rid}')]])); return True
@@ -979,8 +997,19 @@ async def handle_text(self,update,context):
             try: item['buttons']=parse_group_buttons(text)
             except ValueError as e: await update.effective_message.reply_text(f'❌ {e}'); return True
         else: item['text']=text
-        if kind=='ar': await save_auto_reply(owner,gid,item); back=f'gm_ar_{rid}'
-        else: await save_template(owner,gid,item); back=f'gm_tpl_{rid}'
+        if kind=='ar':
+            await save_auto_reply(owner, gid, item)
+            if field == 'keyword':
+                context.user_data.pop('gm_input', None)
+                await update.effective_message.reply_text(
+                    group_editor_header('💬 Group Auto Reply', item.get('keyword', ''), item),
+                    reply_markup=group_editor_keyboard(f'gm_ar_{rid}', item, back_callback='gm_auto'),
+                )
+                return True
+            back=f'gm_ar_{rid}'
+        else:
+            await save_template(owner,gid,item)
+            back=f'gm_tpl_{rid}'
         msg='✅ Saved.'
     else: return False
     context.user_data.pop('gm_input',None); await update.effective_message.reply_text(msg,reply_markup=kb([[InlineKeyboardButton('⬅ Continue',callback_data=back)]])); return True
