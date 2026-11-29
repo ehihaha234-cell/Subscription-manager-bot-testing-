@@ -374,7 +374,7 @@ async def handle(self,update,context,q,owner,staff,a,role):
             [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
         ]
         await q.edit_message_text(
-            f"📘 Telegram links\\nFrom this menu you can set a punishment for users who send Telegram links, usernames or bot mentions.\\n\\n"
+            f"📘 Telegram links\nFrom this menu you can set a punishment for users who send Telegram links, usernames or bot mentions.\n\n"
             f"Penalty: {act.title()}\\nDeletion: {'Yes ✅' if d.get('delete') else 'No ❌'}",
             reply_markup=kb(rows)
         ); return True
@@ -427,9 +427,9 @@ async def handle(self,update,context,q,owner,staff,a,role):
         default=86400 if kind=='warn' else 1800
         current=int(d.get(key,default) or default)
         await q.edit_message_text(
-            f"Send now the duration of the chosen punishment ({kind.title()})\\n\\n"
-            "Minimum: 1 second\\nMaximum: 365 days\\n\\n"
-            "Example: 3 month 2 days 12 hours 4 minutes 34 seconds\\n\\n"
+            f"Send now the duration of the chosen punishment ({kind.title()})\n\n"
+            "Minimum: 1 second\nMaximum: 365 days\n\n"
+            "Example: 3 month 2 days 12 hours 4 minutes 34 seconds\n\n"
             f"Current duration: {_duration_text(current)}",
             reply_markup=kb([
                 [InlineKeyboardButton('0️⃣ Remove duration',callback_data=f'gm_as_tg_remove_duration.{kind}')],
