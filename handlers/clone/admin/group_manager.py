@@ -231,12 +231,11 @@ def _action_rows(prefix,current):
 async def anti_spam_page(q,owner,gid):
     p=await get_protection(owner,gid); a=p.get("anti_spam") or {}
     rows=[
-        [InlineKeyboardButton("📘 Telegram Links",callback_data="gm_as_tg")],
-        [InlineKeyboardButton("📩 Forwarding",callback_data="gm_as_fw"),InlineKeyboardButton("💭 Quote",callback_data="gm_as_quote")],
-        [InlineKeyboardButton("🔗 Total Links Block",callback_data="gm_as_total")],
+        [InlineKeyboardButton("📩 Forwarding",callback_data="gm_as_fw")],
+        [InlineKeyboardButton("📘 Telegram Links",callback_data="gm_as_tg"),InlineKeyboardButton("🔗 Total Links Block",callback_data="gm_as_total")],
         [InlineKeyboardButton("⬅ Back",callback_data="gm_group")],
     ]
-    await q.edit_message_text("📩 Anti-Spam\nIn this menu you can decide whether to protect your group from unnecessary links, forwards, and quotes.",reply_markup=kb(rows))
+    await q.edit_message_text("📩 Anti-Spam\nIn this menu you can decide whether to protect your group from unnecessary links and forwards.",reply_markup=kb(rows))
 
 async def anti_flood_page(q,owner,gid):
     p=await get_protection(owner,gid); d=p.get("anti_flood") or {}; act=d.get("action","off")
@@ -389,14 +388,6 @@ async def handle(self,update,context,q,owner,staff,a,role):
         ]
         await q.edit_message_text("📩 Forwarding\nSelect punishment for users who forward messages in the group.",reply_markup=kb(rows)); return True
 
-    if a=='gm_as_quote':
-        p=await get_protection(owner,gid); d=p['anti_spam']['quote']
-        rows=_action_rows('gm_as_quote_action',d.get('action','off'))+[
-            [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete') else '❌'}",callback_data='gm_as_quote_delete')],
-            [InlineKeyboardButton('⬅ Back',callback_data='gm_as'),InlineKeyboardButton('☀️ Exceptions',callback_data='gm_exceptions')],
-        ]
-        await q.edit_message_text("💭 Quote\nChoose how quoted/forwarded quote messages should be handled.",reply_markup=kb(rows)); return True
-
     if a=='gm_as_total':
         p=await get_protection(owner,gid); d=p['anti_spam']['total_links']; act=d.get('action','off')
         rows=_action_rows('gm_as_total_action',act)+[
@@ -449,11 +440,6 @@ async def handle(self,update,context,q,owner,staff,a,role):
         return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
     if a=='gm_as_fw_delete':
         p=await get_protection(owner,gid); await set_protection(owner,gid,'anti_spam.forwarding.delete',not p['anti_spam']['forwarding'].get('delete')); return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
-
-    if a.startswith('gm_as_quote_action.'):
-        await set_protection(owner,gid,'anti_spam.quote.action',a.rsplit('.',1)[1]); return await handle(self,update,context,q,owner,staff,'gm_as_quote',role)
-    if a=='gm_as_quote_delete':
-        p=await get_protection(owner,gid); await set_protection(owner,gid,'anti_spam.quote.delete',not p['anti_spam']['quote'].get('delete')); return await handle(self,update,context,q,owner,staff,'gm_as_quote',role)
 
     if a.startswith('gm_as_total_action.'):
         await set_protection(owner,gid,'anti_spam.total_links.action',a.rsplit('.',1)[1]); return await handle(self,update,context,q,owner,staff,'gm_as_total',role)
