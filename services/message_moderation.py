@@ -58,6 +58,10 @@ MEDIA_FIELDS: Dict[str, str] = {
     "video_note": "video_note",
 }
 
+# Each key maps to one of the ten Service Messages UI switches. Keep this
+# mapping aligned with Bot API Message service fields. getattr is deliberate:
+# it keeps older PTB patch releases safe while allowing newer fields to work
+# as soon as PTB deserializes them.
 SERVICE_FIELDS: Dict[str, Tuple[str, ...]] = {
     "join": ("new_chat_members",),
     "exit": ("left_chat_member",),
@@ -72,7 +76,7 @@ SERVICE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "general_forum_topic_hidden",
         "general_forum_topic_unhidden",
     ),
-    "boost": ("boost_added",),
+    "boost": ("boost_added", "boost_removed"),
     "video_chats": (
         "video_chat_scheduled",
         "video_chat_started",
@@ -263,18 +267,6 @@ class MessageModerationService:
         if not message or message.chat.type not in {"group", "supergroup"}:
             return ModerationDecision(False)
 
-        # Telegram anonymous group admins are represented by sender_chat and
-        # often have GroupAnonymousBot as from_user. Treat them as admins,
-        # not as ordinary bot messages.
-        sender_chat = getattr(message, "sender_chat", None)
-        anonymous_group_admin = bool(
-            sender_chat
-            and message.chat
-            and int(getattr(sender_chat, "id", 0) or 0) == int(message.chat.id)
-        )
-        if message.from_user and message.from_user.is_bot and not anonymous_group_admin:
-            return ModerationDecision(False)
-
         if settings is None:
             try:
                 from database.group_manager import get_moderation
@@ -284,6 +276,25 @@ class MessageModerationService:
         if not settings.get("enabled", True):
             return ModerationDecision(False)
 
+        # Service-message switches are authoritative for all senders. Do not
+        # apply Ignore Admins, Ignore Owner, staff, whitelist, or bot-sender
+        # exemptions here: the user explicitly enabled deletion for that event.
+        service_settings = settings.get("service_messages") or {}
+        if _is_service_message(message, service_settings):
+            return ModerationDecision(True, "service_message", "service_messages_deleted")
+
+        # Telegram anonymous group admins are represented by sender_chat and
+        # often have GroupAnonymousBot as from_user. Treat them as admins,
+        # not as ordinary bot messages, for the remaining moderation rules.
+        sender_chat = getattr(message, "sender_chat", None)
+        anonymous_group_admin = bool(
+            sender_chat
+            and message.chat
+            and int(getattr(sender_chat, "id", 0) or 0) == int(message.chat.id)
+        )
+        if message.from_user and message.from_user.is_bot and not anonymous_group_admin:
+            return ModerationDecision(False)
+
         user_id = message.from_user.id if message.from_user else None
         admin_status: Optional[bool] = None
 
@@ -291,12 +302,6 @@ class MessageModerationService:
             nonlocal admin_status
             if admin_status is None: admin_status = await _is_chat_admin(context,message)
             return admin_status
-
-        service_settings=settings.get("service_messages",{})
-        if _is_service_message(message,service_settings):
-            if settings.get("ignore_admins",True) and message.from_user and await is_group_admin():
-                return ModerationDecision(False)
-            return ModerationDecision(True,"service_message","service_messages_deleted")
 
         # Delete Commands is prefix based, not limited to Telegram's known
         # commands. If / ! ; . are selected, ANY text beginning with one of
