@@ -358,14 +358,30 @@ async def handle(self,update,context,q,owner,staff,a,role):
     if a=='gm_warns': await warns_page(q,owner,gid); return True
 
     if a=='gm_as_tg':
-        p=await get_protection(owner,gid); d=p['anti_spam']['telegram_links']; act=d.get('action','off')
-        rows=_action_rows('gm_as_tg_action',act)+[
+        p=await get_protection(owner,gid); d=p['anti_spam']['telegram_links']; act=str(d.get('action','off') or 'off').lower()
+        duration_key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(act)
+        default_duration=86400 if act=='warn' else 1800
+        duration=int(d.get(duration_key,default_duration) or default_duration) if duration_key else 0
+        rows=_action_rows('gm_as_tg_action',act)
+        if act in {'warn','mute','ban'}:
+            label={'warn':'⚠️ Set warn duration','mute':'🔇 Set mute duration','ban':'🚫 Set banned duration'}[act]
+            rows.append([InlineKeyboardButton(f"{label} ({_duration_text(duration)})",callback_data=f"gm_as_tg_duration.{act}")])
+        rows += [
             [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete') else '❌'}",callback_data='gm_as_tg_delete')],
+            [InlineKeyboardButton("────────────",callback_data='gm_as_tg_spacer')],
             [InlineKeyboardButton(f"🎯 Username Antispam {'✅' if d.get('username_antispam') else '❌'}",callback_data='gm_as_tg_usernames')],
             [InlineKeyboardButton(f"🤖 Bots Antispam {'✅' if d.get('bots_antispam') else '❌'}",callback_data='gm_as_tg_bots')],
-            [InlineKeyboardButton('⬅ Back',callback_data='gm_as'),InlineKeyboardButton('☀️ Exceptions',callback_data='gm_exceptions')],
+            [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
         ]
-        await q.edit_message_text(f"📘 Telegram links\nFrom this menu you can set a punishment for users who send messages that contain Telegram links.\n\nPenalty: {act.title()}\nDeletion: {'Yes ✅' if d.get('delete') else 'No ❌'}",reply_markup=kb(rows)); return True
+        await q.edit_message_text(
+            f"📘 Telegram links\\nFrom this menu you can set a punishment for users who send Telegram links, usernames or bot mentions.\\n\\n"
+            f"Penalty: {act.title()}\\nDeletion: {'Yes ✅' if d.get('delete') else 'No ❌'}",
+            reply_markup=kb(rows)
+        ); return True
+
+    if a=='gm_as_tg_spacer':
+        return True
+
 
     if a=='gm_as_fw':
         p=await get_protection(owner,gid); d=p['anti_spam']['forwarding']
@@ -401,6 +417,32 @@ async def handle(self,update,context,q,owner,staff,a,role):
 
     if a.startswith('gm_as_tg_action.'):
         await set_protection(owner,gid,'anti_spam.telegram_links.action',a.rsplit('.',1)[1]); return await handle(self,update,context,q,owner,staff,'gm_as_tg',role)
+    if a.startswith('gm_as_tg_duration.'):
+        kind=a.rsplit('.',1)[1]
+        if kind not in {'warn','mute','ban'}:
+            return True
+        context.user_data['gm_input']=f'as_tg_duration_{kind}'
+        p=await get_protection(owner,gid); d=p.get('anti_spam',{}).get('telegram_links',{}) or {}
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[kind]
+        default=86400 if kind=='warn' else 1800
+        current=int(d.get(key,default) or default)
+        await q.edit_message_text(
+            f"Send now the duration of the chosen punishment ({kind.title()})\\n\\n"
+            "Minimum: 1 second\\nMaximum: 365 days\\n\\n"
+            "Example: 3 month 2 days 12 hours 4 minutes 34 seconds\\n\\n"
+            f"Current duration: {_duration_text(current)}",
+            reply_markup=kb([
+                [InlineKeyboardButton('0️⃣ Remove duration',callback_data=f'gm_as_tg_remove_duration.{kind}')],
+                [InlineKeyboardButton('❌ Cancel',callback_data='gm_as_tg')],
+            ])
+        )
+        return True
+    if a.startswith('gm_as_tg_remove_duration.'):
+        kind=a.rsplit('.',1)[1]
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
+        if key:
+            await set_protection(owner,gid,f'anti_spam.telegram_links.{key}',0)
+        return await handle(self,update,context,q,owner,staff,'gm_as_tg',role)
     if a=='gm_as_tg_delete':
         p=await get_protection(owner,gid); await set_protection(owner,gid,'anti_spam.telegram_links.delete',not p['anti_spam']['telegram_links'].get('delete')); return await handle(self,update,context,q,owner,staff,'gm_as_tg',role)
     if a=='gm_as_tg_usernames':
@@ -691,6 +733,22 @@ async def handle_text(self,update,context):
         except ValueError: await update.effective_message.reply_text('❌ Send seconds from 1 to 60.'); return True
         await set_protection(owner,gid,'anti_flood.seconds',value); context.user_data.pop('gm_input',None)
         await update.effective_message.reply_text('✅ Antiflood time saved.'); return True
+    if mode.startswith('as_tg_duration_'):
+        kind=mode.rsplit('_',1)[1]
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
+        if not key:
+            context.user_data.pop('gm_input',None); return True
+        try:
+            value=_parse_duration(text)
+        except ValueError:
+            await update.effective_message.reply_text(
+                '❌ Invalid duration. Use e.g. 34 seconds 4 minutes 12 hours 2 days 3 month.'
+            )
+            return True
+        await set_protection(owner,gid,f'anti_spam.telegram_links.{key}',value)
+        context.user_data.pop('gm_input',None)
+        await update.effective_message.reply_text(f'✅ {kind.title()} duration saved.')
+        return True
     if mode.startswith('as_fw_duration_'):
         kind=mode.rsplit('_',1)[1]
         key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
