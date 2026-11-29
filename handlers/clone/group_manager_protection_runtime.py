@@ -350,11 +350,20 @@ async def group_manager_protection_message(update:Update, context:ContextTypes.D
 
             action=str(bw.get("action","off") or "off").lower()
             if action != "off":
+                duration_key={"warn":"warn_duration_seconds","mute":"mute_duration_seconds","ban":"ban_duration_seconds"}.get(action)
+                default_duration={"warn":86400,"mute":1800,"ban":1800}.get(action,0)
+                rule_duration=int(bw.get(duration_key,default_duration) or default_duration) if duration_key else 0
+                # Keep the existing warning threshold/action configuration, but
+                # make the warning expiry duration specific to Banned Words.
+                rule_warn_cfg=dict(warns or {})
+                if action == "warn":
+                    rule_warn_cfg["warn_duration_seconds"]=rule_duration
                 await _punish(
                     context.bot,owner,chat.id,user,action,
-                    warn_cfg=warns,
+                    warn_cfg=rule_warn_cfg,
                     reason=f"Banned word: {hit}",
                     reply_to=None if bw.get("delete",True) else m.message_id,
+                    duration_seconds=rule_duration if action in {"mute","ban"} else None,
                 )
             return
 
