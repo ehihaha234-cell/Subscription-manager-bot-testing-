@@ -426,9 +426,7 @@ async def handle(self,update,context,q,owner,staff,a,role):
         await q.edit_message_text(
             f"Send now the duration of the chosen punishment ({kind.title()})\n\n"
             "Minimum: 1 second\nMaximum: 365 days\n\n"
-            "Example: 1s, 1m, 1h, 1d, 1mo\n"
-            "3 month 2 days 12 hours 4 minutes 34 seconds\n"
-            "3month, 2days, 12hours, 4minutes, 34seconds\n\n"
+            "Example: 3 month 2 days 12 hours 4 minutes 34 seconds\n\n"
             f"Current duration: {_duration_text(current)}",
             reply_markup=kb([
                 [InlineKeyboardButton('0️⃣ Remove duration',callback_data=f'gm_as_fw_remove_duration.{kind}')],
@@ -683,8 +681,7 @@ async def handle_text(self,update,context):
             value=_parse_duration(text)
         except ValueError:
             await update.effective_message.reply_text(
-                '❌ Invalid duration. Use e.g. 34 seconds 4 minutes 12 hours 2 days 3 month\n'
-                'Or compact format: 1s, 1m, 1h, 1d, 1mo.'
+                '❌ Invalid duration. Use e.g. 34 seconds 4 minutes 12 hours 2 days 3 month.'
             )
             return True
         await set_protection(owner,gid,f'anti_spam.forwarding.{key}',value)
@@ -694,7 +691,7 @@ async def handle_text(self,update,context):
     if mode.startswith('af_duration_'):
         kind=mode.rsplit('_',1)[1]; key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[kind]
         try: value=_parse_duration(text)
-        except ValueError: await update.effective_message.reply_text('❌ Invalid duration. Use e.g. 30 minutes or 3 month 2 days 12 hours.'); return True
+        except ValueError: await update.effective_message.reply_text('❌ Invalid duration. Use e.g. 34 seconds 4 minutes 12 hours 2 days 3 month.'); return True
         await set_protection(owner,gid,f'anti_flood.{key}',value); context.user_data.pop('gm_input',None)
         await update.effective_message.reply_text(f'✅ {kind.title()} duration saved.'); return True
     if mode=='bw_add':
