@@ -306,6 +306,10 @@ async def handle(self,update,context,q,owner,staff,a,role):
         context.user_data['gm_group_id']=int(a[len('gm_select_'):]); await group_home(q,context,owner); return True
     if a=='gm_group': await group_home(q,context,owner); return True
 
+    if a=='gm_as_fw_spacer':
+        # Visual divider only; it intentionally changes no settings.
+        return True
+
     # These three editor-entry callbacks do not need a database read. Handle them
     # before get_group() so the editor opens immediately after the button tap.
     if a=='gm_welcome_text':
@@ -344,9 +348,11 @@ async def handle(self,update,context,q,owner,staff,a,role):
         rows=[
             [InlineKeyboardButton(f"📣 Channels {'✅' if d.get('channels') else '❌'}",callback_data='gm_as_fw_toggle.channels'),InlineKeyboardButton(f"👥 Groups {'✅' if d.get('groups') else '❌'}",callback_data='gm_as_fw_toggle.groups')],
             [InlineKeyboardButton(f"👤 Users {'✅' if d.get('users') else '❌'}",callback_data='gm_as_fw_toggle.users'),InlineKeyboardButton(f"🤖 Bots {'✅' if d.get('bots') else '❌'}",callback_data='gm_as_fw_toggle.bots')],
+            # Telegram requires callback_data for inline buttons; this separator is a no-op.
+            [InlineKeyboardButton("────────────",callback_data='gm_as_fw_spacer')],
             *_action_rows('gm_as_fw_action',d.get('action','off')),
             [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete') else '❌'}",callback_data='gm_as_fw_delete')],
-            [InlineKeyboardButton('⬅ Back',callback_data='gm_as'),InlineKeyboardButton('☀️ Exceptions',callback_data='gm_exceptions')],
+            [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
         ]
         await q.edit_message_text("📩 Forwarding\nSelect punishment for users who forward messages in the group.",reply_markup=kb(rows)); return True
 
