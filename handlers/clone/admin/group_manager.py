@@ -6,7 +6,7 @@ from handlers.common.feature_navigation import register_feature_origin
 from handlers.clone.group_manager_buttons import group_buttons_header, parse_group_buttons, build_group_keyboard
 from database.seller_data import get_channels
 from database.seller_bots import get_bot_by_data_owner_id
-from database.group_manager import get_group, update_welcome, list_auto_replies, save_auto_reply, list_templates, save_template, get_moderation, set_moderation_value, reset_moderation, get_auto_reply, get_template, set_moderation_values
+from database.group_manager import get_group, update_welcome, list_auto_replies, save_auto_reply, delete_auto_reply, list_templates, save_template, get_moderation, set_moderation_value, reset_moderation, get_auto_reply, get_template, set_moderation_values
 from database.group_manager_protection import get_protection, set_protection, add_banned_word, remove_banned_word, warned_list
 
 logger=logging.getLogger(__name__)
@@ -87,8 +87,12 @@ def group_editor_keyboard(prefix: str, item: dict, *, back_callback: str):
     media_added = bool(item.get("media") or item.get("media_file_id"))
     buttons_added = bool(item.get("buttons"))
 
-    return kb([
-        [InlineKeyboardButton("🔴 Disable" if enabled else "🟢 Enable", callback_data=f"{prefix}_toggle")],
+    rows = [
+        [InlineKeyboardButton("✏️ Change Keyword", callback_data=f"{prefix}_keyword")],
+        [
+            InlineKeyboardButton("🔴 Disable" if enabled else "🟢 Enable", callback_data=f"{prefix}_toggle"),
+            InlineKeyboardButton("🗑 Remove", callback_data=f"{prefix}_remove"),
+        ],
         [
             InlineKeyboardButton("📄 Text", callback_data=f"{prefix}_text"),
             InlineKeyboardButton("👀 See", callback_data=f"{prefix}_seetext"),
@@ -103,7 +107,8 @@ def group_editor_keyboard(prefix: str, item: dict, *, back_callback: str):
         ],
         [InlineKeyboardButton("👀 Full Preview", callback_data=f"{prefix}_preview")],
         [InlineKeyboardButton("⬅ Back", callback_data=back_callback)],
-    ])
+    ]
+    return kb(rows)
 
 
 def group_editor_header(title: str, keyword: str | None, item: dict) -> str:
@@ -689,11 +694,21 @@ async def handle(self,update,context,q,owner,staff,a,role):
         items=await list_auto_replies(owner,gid); rows=[[InlineKeyboardButton(f"💬 {x.get('keyword','Keyword')}",callback_data=f"gm_ar_{x['id']}")] for x in items]; rows += [[InlineKeyboardButton('➕ Add Keyword',callback_data='gm_ar_add')],[InlineKeyboardButton('⬅ Back',callback_data='gm_group')]]; await q.edit_message_text('💬 Group Auto Reply\n\nKeyword replies are saved only for this selected group.',reply_markup=kb(rows)); return True
     if a=='gm_ar_add': context.user_data['gm_input']='ar_keyword'; await q.edit_message_text('➕ Add Auto Reply\n\nSend a keyword or phrase.',reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data='gm_auto')]])); return True
     if a.startswith('gm_ar_') and a not in {'gm_ar_add'}:
-        rest=a[len('gm_ar_'):]; parts=rest.rsplit('_',1); rid=parts[0]; action=parts[1] if len(parts)>1 and parts[1] in {'text','media','buttons','preview','toggle','rmtext','rmbuttons','seetext','seemedia','seebuttons'} else 'open'; rid=rest if action=='open' else rid
+        rest=a[len('gm_ar_'):]; parts=rest.rsplit('_',1); rid=parts[0]; action=parts[1] if len(parts)>1 and parts[1] in {'keyword','remove','text','media','buttons','preview','toggle','rmtext','rmbuttons','seetext','seemedia','seebuttons'} else 'open'; rid=rest if action=='open' else rid
         ar=await get_auto_reply(owner,gid,rid)
         if not ar: await q.answer('Auto Reply not found.',show_alert=True); return True
         if action=='open': await q.edit_message_text(group_editor_header('💬 Group Auto Reply', ar.get('keyword',''), ar), reply_markup=group_editor_keyboard(f'gm_ar_{rid}', ar, back_callback='gm_auto')); return True
         if action=='toggle': ar['enabled']=not ar.get('enabled',True); await save_auto_reply(owner,gid,ar); q.data=f'gm_ar_{rid}'; return await handle(self,update,context,q,owner,staff,q.data,role)
+        if action=='remove':
+            await delete_auto_reply(owner,gid,rid)
+            context.user_data.pop('gm_input',None)
+            await q.answer('Auto Reply removed.')
+            q.data='gm_auto'
+            return await handle(self,update,context,q,owner,staff,q.data,role)
+        if action=='keyword':
+            context.user_data['gm_input']=f'ar_{rid}_keyword'
+            await q.edit_message_text('✏️ Change Auto Reply Keyword\\n\\nSend the new keyword or phrase.',reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data=f'gm_ar_{rid}')]]))
+            return True
         if action=='text': context.user_data['gm_input']=f'ar_{rid}_text'; await q.edit_message_text(group_text_prompt('Group Auto Reply'),reply_markup=group_input_keyboard(f'gm_ar_{rid}',remove_callback=f'gm_ar_{rid}_rmtext',remove_label='Remove message')); return True
         if action=='media': context.user_data['gm_input']=f'ar_{rid}_media'; await q.edit_message_text(editor_media_prompt('Group Auto Reply Media'),reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data=f'gm_ar_{rid}')]])); return True
         if action=='buttons': context.user_data['gm_input']=f'ar_{rid}_buttons'; await q.edit_message_text(group_buttons_prompt(),reply_markup=group_input_keyboard(f'gm_ar_{rid}',remove_callback=f'gm_ar_{rid}_rmbuttons',remove_label='Remove Keyboard')); return True
@@ -955,7 +970,12 @@ async def handle_text(self,update,context):
     elif mode.startswith('ar_') or mode.startswith('tpl_'):
         kind,rid,field=mode.split('_',2); item=await (get_auto_reply(owner,gid,rid) if kind=='ar' else get_template(owner,gid,rid))
         if not item: context.user_data.pop('gm_input',None); return True
-        if field=='buttons':
+        if field=='keyword':
+            if not text.strip():
+                await update.effective_message.reply_text('❌ Keyword cannot be empty.')
+                return True
+            item['keyword']=text.strip()
+        elif field=='buttons':
             try: item['buttons']=parse_group_buttons(text)
             except ValueError as e: await update.effective_message.reply_text(f'❌ {e}'); return True
         else: item['text']=text
