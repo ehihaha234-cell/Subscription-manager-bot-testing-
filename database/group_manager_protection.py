@@ -35,6 +35,9 @@ DEFAULT_PROTECTION = {
     "warns": {
         "action": "mute",
         "max_warns": 3,
+        "warn_duration_seconds": 86400,
+        "mute_duration_seconds": 1800,
+        "ban_duration_seconds": 86400,
         "mute_minutes": 30,
     },
     "warned_users": {},
