@@ -255,15 +255,22 @@ async def anti_flood_page(q,owner,gid):
     await q.edit_message_text(text,reply_markup=kb(rows)); return True
 
 async def banned_words_page(q,owner,gid):
-    p=await get_protection(owner,gid); d=p.get("banned_words") or {}; act=d.get("action","off"); words=d.get("words") or []
+    p=await get_protection(owner,gid); d=p.get("banned_words") or {}; act=str(d.get("action","off") or "off").lower(); words=d.get("words") or []
+    duration_key={"warn":"warn_duration_seconds","mute":"mute_duration_seconds","ban":"ban_duration_seconds"}.get(act)
+    defaults={"warn":86400,"mute":1800,"ban":1800}
+    duration=int(d.get(duration_key,defaults.get(act,0)) or defaults.get(act,0)) if duration_key else 0
+    penalty=act.title()+(f" {_duration_text(duration)}" if duration_key else "")
     text=(f"🚫 Banned Words\nFrom this menu you can set a punishment for users who use the words you decide to ban.\n\n"
-          f"Penalty: {act.title()}\nDeletion: {'Yes ✅' if d.get('delete',True) else 'No ❌'}")
-    rows=[
-        *_action_rows("gm_bw_action",act),
+          f"Penalty: {penalty}\nDeletion: {'Yes ✅' if d.get('delete',True) else 'No ❌'}")
+    rows=[*_action_rows("gm_bw_action",act)]
+    if act in {"warn","mute","ban"}:
+        label={"warn":"⚠️ Set warn duration","mute":"🔇 Set mute duration","ban":"🚫 Set ban duration"}[act]
+        rows.append([InlineKeyboardButton(f"{label} ({_duration_text(duration)})",callback_data=f"gm_bw_duration.{act}")])
+    rows += [
         [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete',True) else '❌'}",callback_data="gm_bw_delete")],
+        [InlineKeyboardButton("────────────",callback_data="gm_bw_spacer")],
         [InlineKeyboardButton("➕ Add",callback_data="gm_bw_add"),InlineKeyboardButton("➖ Remove",callback_data="gm_bw_remove")],
-        [InlineKeyboardButton("🔤 List",callback_data="gm_bw_list")],
-        [InlineKeyboardButton(f"{len(words)} Banned Words",callback_data="gm_bw_list")],
+        [InlineKeyboardButton(f"{len(words)} Banned Words",callback_data="gm_bw_count")],
         [InlineKeyboardButton("⬅ Back",callback_data="gm_group")],
     ]
     await q.edit_message_text(text,reply_markup=kb(rows))
@@ -551,6 +558,35 @@ async def handle(self,update,context,q,owner,staff,a,role):
         await set_protection(owner,gid,'banned_words.action',a.rsplit('.',1)[1]); await banned_words_page(q,owner,gid); return True
     if a=='gm_bw_delete':
         p=await get_protection(owner,gid); await set_protection(owner,gid,'banned_words.delete',not p['banned_words'].get('delete')); await banned_words_page(q,owner,gid); return True
+    if a=='gm_bw_spacer' or a=='gm_bw_count':
+        await q.answer(); return True
+    if a.startswith('gm_bw_duration.'):
+        kind=a.rsplit('.',1)[1]
+        if kind not in {'warn','mute','ban'}: return True
+        context.user_data['gm_input']=f'bw_duration_{kind}'
+        p=await get_protection(owner,gid); d=p.get('banned_words') or {}
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[kind]
+        defaults={'warn':86400,'mute':1800,'ban':1800}
+        current=int(d.get(key,defaults[kind]) or defaults[kind])
+        await q.edit_message_text(
+            f"Send now the duration of the chosen punishment ({kind.title()})\n\n"
+            "Minimum: 1 second\nMaximum: 365 days\n\n"
+            "Example: 3 month 2 days 12 hours 4 minutes 34 seconds\n\n"
+            f"Current duration: {_duration_text(current)}",
+            reply_markup=kb([
+                [InlineKeyboardButton('0️⃣ Remove duration',callback_data=f'gm_bw_remove_duration.{kind}')],
+                [InlineKeyboardButton('❌ Cancel',callback_data='gm_bw')],
+            ])
+        ); return True
+    if a.startswith('gm_bw_remove_duration.'):
+        kind=a.rsplit('.',1)[1]
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
+        if not key: return True
+        defaults={'warn':86400,'mute':1800,'ban':1800}
+        await set_protection(owner,gid,f'banned_words.{key}',defaults[kind])
+        context.user_data.pop('gm_input',None)
+        return await banned_words_page(q,owner,gid)
+
     if a=='gm_bw_add':
         context.user_data['gm_input']='bw_add'; await q.edit_message_text('➕ Add Banned Word\n\nSend one word or phrase to add.',reply_markup=kb([[InlineKeyboardButton('⬅ Back',callback_data='gm_bw')]])); return True
     if a=='gm_bw_remove':
@@ -830,10 +866,53 @@ async def handle_text(self,update,context):
         except ValueError: await update.effective_message.reply_text('❌ Invalid duration. Use e.g. 34 seconds 4 minutes 12 hours 2 days 3 month.'); return True
         await set_protection(owner,gid,f'anti_flood.{key}',value); context.user_data.pop('gm_input',None)
         await update.effective_message.reply_text(f'✅ {kind.title()} duration saved.'); return True
+    if mode.startswith('bw_duration_'):
+        kind=mode.rsplit('_',1)[1]
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
+        if not key:
+            context.user_data.pop('gm_input',None); return True
+        try:
+            value=_parse_duration(text)
+        except ValueError:
+            await update.effective_message.reply_text('❌ Invalid duration. Use e.g. 34 seconds 4 minutes 12 hours 2 days 3 month.')
+            return True
+        await set_protection(owner,gid,f'banned_words.{key}',value)
+        context.user_data.pop('gm_input',None)
+        await update.effective_message.reply_text(f'✅ {kind.title()} duration saved.')
+        # Re-render the feature page after the duration has been saved.
+        p=await get_protection(owner,gid); d=p.get('banned_words') or {}; act=str(d.get('action','off') or 'off').lower(); words=d.get('words') or []
+        duration_key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(act)
+        duration=_duration_text(d.get(duration_key,{'warn':86400,'mute':1800,'ban':1800}.get(act,0))) if duration_key else ''
+        penalty=act.title()+(f' {duration}' if duration else '')
+        rows=[*_action_rows('gm_bw_action',act)]
+        if act in {'warn','mute','ban'}:
+            label={'warn':'⚠️ Set warn duration','mute':'🔇 Set mute duration','ban':'🚫 Set ban duration'}[act]
+            rows.append([InlineKeyboardButton(f'{label} ({duration})',callback_data=f'gm_bw_duration.{act}')])
+        rows += [[InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete',True) else '❌'}",callback_data='gm_bw_delete')], [InlineKeyboardButton('────────────',callback_data='gm_bw_spacer')], [InlineKeyboardButton('➕ Add',callback_data='gm_bw_add'),InlineKeyboardButton('➖ Remove',callback_data='gm_bw_remove')], [InlineKeyboardButton(f'{len(words)} Banned Words',callback_data='gm_bw_count')], [InlineKeyboardButton('⬅ Back',callback_data='gm_group')]]
+        await update.effective_message.reply_text(f"🚫 Banned Words\nFrom this menu you can set a punishment for users who use the words you decide to ban.\n\nPenalty: {penalty}\nDeletion: {'Yes ✅' if d.get('delete',True) else 'No ❌'}",reply_markup=kb(rows))
+        return True
     if mode=='bw_add':
-        await add_banned_word(owner,gid,text); context.user_data.pop('gm_input',None); await update.effective_message.reply_text('✅ Banned word added.'); return True
+        await add_banned_word(owner,gid,text); context.user_data.pop('gm_input',None)
+        await update.effective_message.reply_text('✅ Banned word added.')
+        p=await get_protection(owner,gid); d=p.get('banned_words') or {}; act=str(d.get('action','off') or 'off').lower(); words=p.get('banned_words',{}).get('words') or []
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(act); dur=_duration_text(d.get(key,{'warn':86400,'mute':1800,'ban':1800}.get(act,0))) if key else ''
+        penalty=act.title()+(f' {dur}' if dur else '')
+        rows=[*_action_rows('gm_bw_action',act)]
+        if act in {'warn','mute','ban'}:
+            label={'warn':'⚠️ Set warn duration','mute':'🔇 Set mute duration','ban':'🚫 Set ban duration'}[act]; rows.append([InlineKeyboardButton(f'{label} ({dur})',callback_data=f'gm_bw_duration.{act}')])
+        rows += [[InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete',True) else '❌'}",callback_data='gm_bw_delete')],[InlineKeyboardButton('────────────',callback_data='gm_bw_spacer')],[InlineKeyboardButton('➕ Add',callback_data='gm_bw_add'),InlineKeyboardButton('➖ Remove',callback_data='gm_bw_remove')],[InlineKeyboardButton(f'{len(words)} Banned Words',callback_data='gm_bw_count')],[InlineKeyboardButton('⬅ Back',callback_data='gm_group')]]
+        await update.effective_message.reply_text(f"🚫 Banned Words\nFrom this menu you can set a punishment for users who use the words you decide to ban.\n\nPenalty: {penalty}\nDeletion: {'Yes ✅' if d.get('delete',True) else 'No ❌'}",reply_markup=kb(rows)); return True
     if mode=='bw_remove':
-        await remove_banned_word(owner,gid,text); context.user_data.pop('gm_input',None); await update.effective_message.reply_text('✅ Banned word removed.'); return True
+        await remove_banned_word(owner,gid,text); context.user_data.pop('gm_input',None)
+        await update.effective_message.reply_text('✅ Banned word removed.')
+        p=await get_protection(owner,gid); d=p.get('banned_words') or {}; act=str(d.get('action','off') or 'off').lower(); words=d.get('words') or []
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(act); dur=_duration_text(d.get(key,{'warn':86400,'mute':1800,'ban':1800}.get(act,0))) if key else ''
+        penalty=act.title()+(f' {dur}' if dur else '')
+        rows=[*_action_rows('gm_bw_action',act)]
+        if act in {'warn','mute','ban'}:
+            label={'warn':'⚠️ Set warn duration','mute':'🔇 Set mute duration','ban':'🚫 Set ban duration'}[act]; rows.append([InlineKeyboardButton(f'{label} ({dur})',callback_data=f'gm_bw_duration.{act}')])
+        rows += [[InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete',True) else '❌'}",callback_data='gm_bw_delete')],[InlineKeyboardButton('────────────',callback_data='gm_bw_spacer')],[InlineKeyboardButton('➕ Add',callback_data='gm_bw_add'),InlineKeyboardButton('➖ Remove',callback_data='gm_bw_remove')],[InlineKeyboardButton(f'{len(words)} Banned Words',callback_data='gm_bw_count')],[InlineKeyboardButton('⬅ Back',callback_data='gm_group')]]
+        await update.effective_message.reply_text(f"🚫 Banned Words\nFrom this menu you can set a punishment for users who use the words you decide to ban.\n\nPenalty: {penalty}\nDeletion: {'Yes ✅' if d.get('delete',True) else 'No ❌'}",reply_markup=kb(rows)); return True
     if mode.startswith('warns_duration_'):
         kind=mode.rsplit('_',1)[1]
         key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
