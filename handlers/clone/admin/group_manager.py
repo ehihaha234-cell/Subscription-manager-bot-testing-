@@ -274,8 +274,8 @@ async def warns_page(q,owner,gid):
     duration_key={"warn":"warn_duration_seconds","mute":"mute_duration_seconds","ban":"ban_duration_seconds"}.get(act)
     defaults={"warn":86400,"mute":1800,"ban":86400}
     current=int(d.get(duration_key,defaults.get(act,0)) or defaults.get(act,0)) if duration_key else 0
-    text=(f"⚠️ User warnings\\nThe warning system allows you to give warnings to users for incorrect behavior in the group, before actually punishing them.\\n\\n"
-          f"Punishment: {act.title()}\\nMax Warns allowed: {mx}")
+    text=(f"⚠️ User Warnings\nThe warning system allows you to give warnings to users for incorrect behavior in the group, before actually punishing them.\n\n"
+          f"Punishment: {act.title()}\nMax Warns allowed: {mx}")
     rows=[
         [InlineKeyboardButton("📄 Warned List",callback_data="gm_warns_list")],
         [InlineKeyboardButton("❌ Off"+(" ✅" if act=="off" else ""),callback_data="gm_warns_action.off"),
@@ -504,9 +504,9 @@ async def handle(self,update,context,q,owner,staff,a,role):
         current=int(d.get(key,defaults[kind]) or defaults[kind])
         context.user_data['gm_input']=f'warns_duration_{kind}'
         await q.edit_message_text(
-            f"Send now the duration of the chosen punishment ({kind.title()})\\n\\n"
-            f"Minimum: 1 second\\nMaximum: 365 days\\n\\n"
-            f"Example: 3 month 2 days 12 hours 4 minutes 34 seconds\\n\\n"
+            f"Send now the duration of the chosen punishment ({kind.title()})\n\n"
+            f"Minimum: 1 second\nMaximum: 365 days\n\n"
+            f"Example: 3 month 2 days 12 hours 4 minutes 34 seconds\n\n"
             f"Current duration: {_duration_text(current)}",
             reply_markup=kb([
                 [InlineKeyboardButton('0️⃣ Remove duration',callback_data=f'gm_warns_remove_duration.{kind}')],
