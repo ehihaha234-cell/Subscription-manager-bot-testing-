@@ -402,7 +402,16 @@ async def handle(self,update,context,q,owner,staff,a,role):
             [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete') else '❌'}",callback_data='gm_as_fw_delete')],
             [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
         ]
-        await q.edit_message_text("📩 Forwarding\nSelect punishment for users who forward messages in the group.",reply_markup=kb(rows)); return True
+        penalty_text = fw_action.title()
+        if fw_action in {'warn', 'mute', 'ban'}:
+            penalty_text = f"{penalty_text} {_duration_text(duration)}"
+        await q.edit_message_text(
+            "FORWARDED MESSAGE PROTECTION\n"
+            "Control how the bot handles forwarded messages in this group.\n\n"
+            f"Penalty: {penalty_text}\n"
+            f"Deletion: {'Yes ✅' if d.get('delete') else 'No ❌'}",
+            reply_markup=kb(rows)
+        ); return True
 
     if a=='gm_as_total':
         p=await get_protection(owner,gid); d=p.get('anti_spam',{}).get('total_links') or {}; act=d.get('action','off')
