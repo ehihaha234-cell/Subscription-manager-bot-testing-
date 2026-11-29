@@ -351,6 +351,15 @@ async def handle(self,update,context,q,owner,staff,a,role):
             # Telegram requires callback_data for inline buttons; this separator is a no-op.
             [InlineKeyboardButton("────────────",callback_data='gm_as_fw_spacer')],
             *_action_rows('gm_as_fw_action',d.get('action','off')),
+            [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
+        ]
+        fw_action=str(d.get('action','off') or 'off').lower()
+        if fw_action in {'warn','mute','ban'}:
+            duration_key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[fw_action]
+            duration=int(d.get(duration_key,86400 if fw_action=='warn' else 1800) or (86400 if fw_action=='warn' else 1800))
+            label={'warn':'⚠️ Set warn duration','mute':'🔇 Set mute duration','ban':'🚫 Set ban duration'}[fw_action]
+            rows.append([InlineKeyboardButton(f"{label} ({_duration_text(duration)})",callback_data=f"gm_as_fw_duration.{fw_action}")])
+        rows += [
             [InlineKeyboardButton(f"🗑 Delete Messages {'✅' if d.get('delete') else '❌'}",callback_data='gm_as_fw_delete')],
             [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
         ]
@@ -388,6 +397,25 @@ async def handle(self,update,context,q,owner,staff,a,role):
         key=a.rsplit('.',1)[1]; p=await get_protection(owner,gid); await set_protection(owner,gid,f'anti_spam.forwarding.{key}',not p['anti_spam']['forwarding'].get(key)); return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
     if a.startswith('gm_as_fw_action.'):
         await set_protection(owner,gid,'anti_spam.forwarding.action',a.rsplit('.',1)[1]); return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
+    if a.startswith('gm_as_fw_duration.'):
+        kind=a.rsplit('.',1)[1]
+        if kind not in {'warn','mute','ban'}:
+            return True
+        context.user_data['gm_input']=f'as_fw_duration_{kind}'
+        p=await get_protection(owner,gid); d=p.get('anti_spam',{}).get('forwarding',{}) or {}
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[kind]
+        default=86400 if kind=='warn' else 1800
+        await q.edit_message_text(
+            f"Send {kind} duration.\n\nMinimum: 30 seconds\nMaximum: 365 days\nExample: 30 minutes or 2 days 4 hours\n\nCurrent: {_duration_text(int(d.get(key,default) or default))}",
+            reply_markup=kb([[InlineKeyboardButton('0 Remove duration',callback_data=f'gm_as_fw_remove_duration.{kind}')],[InlineKeyboardButton('❌ Cancel',callback_data='gm_as_fw')]])
+        )
+        return True
+    if a.startswith('gm_as_fw_remove_duration.'):
+        kind=a.rsplit('.',1)[1]
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
+        if key:
+            await set_protection(owner,gid,f'anti_spam.forwarding.{key}',0)
+        return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
     if a=='gm_as_fw_delete':
         p=await get_protection(owner,gid); await set_protection(owner,gid,'anti_spam.forwarding.delete',not p['anti_spam']['forwarding'].get('delete')); return await handle(self,update,context,q,owner,staff,'gm_as_fw',role)
 
@@ -620,6 +648,18 @@ async def handle_text(self,update,context):
         except ValueError: await update.effective_message.reply_text('❌ Send seconds from 1 to 60.'); return True
         await set_protection(owner,gid,'anti_flood.seconds',value); context.user_data.pop('gm_input',None)
         await update.effective_message.reply_text('✅ Antiflood time saved.'); return True
+    if mode.startswith('as_fw_duration_'):
+        kind=mode.rsplit('_',1)[1]
+        key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
+        if not key:
+            context.user_data.pop('gm_input',None); return True
+        try: value=_parse_duration(text)
+        except ValueError:
+            await update.effective_message.reply_text('❌ Invalid duration. Use e.g. 30 minutes or 2 days 4 hours.'); return True
+        await set_protection(owner,gid,f'anti_spam.forwarding.{key}',value)
+        context.user_data.pop('gm_input',None)
+        await update.effective_message.reply_text(f'✅ Forwarding {kind} duration saved.')
+        return True
     if mode.startswith('af_duration_'):
         kind=mode.rsplit('_',1)[1]; key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[kind]
         try: value=_parse_duration(text)
