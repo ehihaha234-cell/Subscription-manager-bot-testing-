@@ -33,6 +33,9 @@ DEFAULT_PROTECTION = {
         "words": [],
         "action": "off",
         "delete": True,
+        "warn_duration_seconds": 86400,
+        "mute_duration_seconds": 1800,
+        "ban_duration_seconds": 1800,
     },
     "warns": {
         "action": "mute",
