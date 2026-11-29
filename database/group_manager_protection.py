@@ -8,7 +8,13 @@ COLLECTION = "seller_group_manager"
 DEFAULT_PROTECTION = {
     "anti_spam": {
         "telegram_links": {"action": "off", "delete": False, "username_antispam": False, "bots_antispam": False},
-        "forwarding": {"channels": False, "groups": False, "users": False, "bots": False, "action": "off", "delete": False},
+        "forwarding": {
+            "channels": False, "groups": False, "users": False, "bots": False,
+            "action": "off", "delete": False,
+            "warn_duration_seconds": 86400,
+            "mute_duration_seconds": 1800,
+            "ban_duration_seconds": 1800,
+        },
         "quote": {"enabled": False, "action": "off", "delete": False},
         "total_links": {"action": "off", "delete": False},
     },
