@@ -376,10 +376,14 @@ async def group_manager_protection_message(update:Update, context:ContextTypes.D
             if fw_delete:
                 await _delete_ids(context.bot,chat.id,[m.message_id])
             if fw_action!="off":
+                duration_key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(fw_action)
+                default_duration=86400 if fw_action=='warn' else 1800
+                duration_seconds=int(fw.get(duration_key,default_duration) or default_duration) if duration_key else None
                 await _punish(
                     context.bot,owner,chat.id,user,fw_action,
                     warn_cfg=warns,reason="Forwarded message",
-                    reply_to=None if fw_delete else m.message_id
+                    reply_to=None if fw_delete else m.message_id,
+                    duration_seconds=duration_seconds,
                 )
             return
 
