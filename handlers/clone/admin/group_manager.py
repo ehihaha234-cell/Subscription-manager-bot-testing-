@@ -21,13 +21,31 @@ def _duration_text(seconds):
     return " ".join(parts) or "0 seconds"
 
 def _parse_duration(text):
-    text=" ".join(str(text or "").strip().casefold().split())
-    if text in {"0","remove","none","off"}: return 0
-    units={"second":1,"seconds":1,"sec":1,"secs":1,"minute":60,"minutes":60,"min":60,"mins":60,"hour":3600,"hours":3600,"hr":3600,"hrs":3600,"day":86400,"days":86400,"week":604800,"weeks":604800,"month":2592000,"months":2592000}
-    matches=re.findall(r"(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)",text)
-    if not matches: raise ValueError
-    total=sum(int(n)*units[u] for n,u in matches)
-    if total<30 or total>365*86400: raise ValueError
+    raw=" ".join(str(text or "").strip().casefold().split())
+    if raw in {"0", "remove", "none", "off"}:
+        return 0
+    aliases={
+        "s":1, "sec":1, "secs":1, "second":1, "seconds":1,
+        "m":60, "min":60, "mins":60, "minute":60, "minutes":60,
+        "h":3600, "hr":3600, "hrs":3600, "hour":3600, "hours":3600,
+        "d":86400, "day":86400, "days":86400,
+        "w":604800, "week":604800, "weeks":604800,
+        "mo":2592000, "month":2592000, "months":2592000,
+    }
+    token=re.compile(r"(\d+)\s*(months?|weeks?|days?|seconds?|secs?|minutes?|mins?|hours?|hrs?|mo|sec|s|min|m|hr|h|d|w)")
+    pos=0
+    total=0
+    found=False
+    for match in token.finditer(raw):
+        if raw[pos:match.start()].strip(" ,\t\r\n"):
+            raise ValueError
+        total += int(match.group(1))*aliases[match.group(2)]
+        found=True
+        pos=match.end()
+    if not found or raw[pos:].strip(" ,\t\r\n"):
+        raise ValueError
+    if total < 1 or total > 365*86400:
+        raise ValueError
     return total
 
 def selected(context): return int(context.user_data.get('gm_group_id') or 0)
@@ -345,18 +363,17 @@ async def handle(self,update,context,q,owner,staff,a,role):
 
     if a=='gm_as_fw':
         p=await get_protection(owner,gid); d=p['anti_spam']['forwarding']
+        fw_action=str(d.get('action','off') or 'off').lower()
+        duration_key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(fw_action)
+        default_duration=86400 if fw_action=='warn' else 1800
+        duration=int(d.get(duration_key,default_duration) or default_duration) if duration_key else 0
         rows=[
             [InlineKeyboardButton(f"📣 Channels {'✅' if d.get('channels') else '❌'}",callback_data='gm_as_fw_toggle.channels'),InlineKeyboardButton(f"👥 Groups {'✅' if d.get('groups') else '❌'}",callback_data='gm_as_fw_toggle.groups')],
             [InlineKeyboardButton(f"👤 Users {'✅' if d.get('users') else '❌'}",callback_data='gm_as_fw_toggle.users'),InlineKeyboardButton(f"🤖 Bots {'✅' if d.get('bots') else '❌'}",callback_data='gm_as_fw_toggle.bots')],
-            # Telegram requires callback_data for inline buttons; this separator is a no-op.
             [InlineKeyboardButton("────────────",callback_data='gm_as_fw_spacer')],
-            *_action_rows('gm_as_fw_action',d.get('action','off')),
-            [InlineKeyboardButton('⬅ Back',callback_data='gm_as')],
+            *_action_rows('gm_as_fw_action',fw_action),
         ]
-        fw_action=str(d.get('action','off') or 'off').lower()
         if fw_action in {'warn','mute','ban'}:
-            duration_key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[fw_action]
-            duration=int(d.get(duration_key,86400 if fw_action=='warn' else 1800) or (86400 if fw_action=='warn' else 1800))
             label={'warn':'⚠️ Set warn duration','mute':'🔇 Set mute duration','ban':'🚫 Set ban duration'}[fw_action]
             rows.append([InlineKeyboardButton(f"{label} ({_duration_text(duration)})",callback_data=f"gm_as_fw_duration.{fw_action}")])
         rows += [
@@ -405,9 +422,18 @@ async def handle(self,update,context,q,owner,staff,a,role):
         p=await get_protection(owner,gid); d=p.get('anti_spam',{}).get('forwarding',{}) or {}
         key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[kind]
         default=86400 if kind=='warn' else 1800
+        current=int(d.get(key,default) or default)
         await q.edit_message_text(
-            f"Send {kind} duration.\n\nMinimum: 30 seconds\nMaximum: 365 days\nExample: 30 minutes or 2 days 4 hours\n\nCurrent: {_duration_text(int(d.get(key,default) or default))}",
-            reply_markup=kb([[InlineKeyboardButton('0 Remove duration',callback_data=f'gm_as_fw_remove_duration.{kind}')],[InlineKeyboardButton('❌ Cancel',callback_data='gm_as_fw')]])
+            f"Send now the duration of the chosen punishment ({kind.title()})\n\n"
+            "Minimum: 1 second\nMaximum: 365 days\n\n"
+            "Example: 1s, 1m, 1h, 1d, 1mo\n"
+            "3 month 2 days 12 hours 4 minutes 34 seconds\n"
+            "3month, 2days, 12hours, 4minutes, 34seconds\n\n"
+            f"Current duration: {_duration_text(current)}",
+            reply_markup=kb([
+                [InlineKeyboardButton('0️⃣ Remove duration',callback_data=f'gm_as_fw_remove_duration.{kind}')],
+                [InlineKeyboardButton('❌ Cancel',callback_data='gm_as_fw')],
+            ])
         )
         return True
     if a.startswith('gm_as_fw_remove_duration.'):
@@ -653,12 +679,17 @@ async def handle_text(self,update,context):
         key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}.get(kind)
         if not key:
             context.user_data.pop('gm_input',None); return True
-        try: value=_parse_duration(text)
+        try:
+            value=_parse_duration(text)
         except ValueError:
-            await update.effective_message.reply_text('❌ Invalid duration. Use e.g. 30 minutes or 2 days 4 hours.'); return True
+            await update.effective_message.reply_text(
+                '❌ Invalid duration. Use e.g. 34 seconds 4 minutes 12 hours 2 days 3 month\n'
+                'Or compact format: 1s, 1m, 1h, 1d, 1mo.'
+            )
+            return True
         await set_protection(owner,gid,f'anti_spam.forwarding.{key}',value)
         context.user_data.pop('gm_input',None)
-        await update.effective_message.reply_text(f'✅ Forwarding {kind} duration saved.')
+        await update.effective_message.reply_text(f'✅ {kind.title()} duration saved.')
         return True
     if mode.startswith('af_duration_'):
         kind=mode.rsplit('_',1)[1]; key={'warn':'warn_duration_seconds','mute':'mute_duration_seconds','ban':'ban_duration_seconds'}[kind]
