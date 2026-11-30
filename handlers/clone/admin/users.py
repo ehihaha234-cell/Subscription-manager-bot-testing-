@@ -552,7 +552,15 @@ async def handle(self, update, context, q, owner, staff, a, role):
         context.user_data['wait_user_ban_delete_messages'] = (mode == 'delete')
         kb = [[InlineKeyboardButton('✅ Confirm', callback_data=f'a_user_ban_confirm_{user_id}_{mode}')],
               [InlineKeyboardButton('⬅ Back', callback_data=f'a_user_ban_{user_id}')]]
-        await q.edit_message_text('🚫 Send banned reason', reply_markup=InlineKeyboardMarkup(kb))
+        if mode == 'delete':
+            header = (
+                '🗑 Ban + Delete Bot Messages\\n\\n'
+                '🚫 Send banned reason\\n\\n'
+                '⚠️ Bot messages up to 48 hours old can be deleted.'
+            )
+        else:
+            header = '🚫 Send banned reason'
+        await q.edit_message_text(header, reply_markup=InlineKeyboardMarkup(kb))
         return True
 
     if a.startswith('a_user_ban_confirm_'):
