@@ -44,41 +44,104 @@ class ProtectedExtBot(ExtBot):
             data["protect_content"] = True
         return data
 
+    async def _track_private_result(self, args: tuple[Any, ...], kwargs: dict[str, Any], result: Any):
+        owner_id = getattr(self, "_tracking_owner_id", None)
+        chat_id = self._extract_chat_id(args, kwargs)
+        if not owner_id or chat_id is None or chat_id <= 0 or chat_id == self._seller_owner_id:
+            return result
+        try:
+            from database.banned_message_tracking import record_message
+            messages = result if isinstance(result, (list, tuple)) else [result]
+            for message in messages:
+                message_id = getattr(message, "message_id", None)
+                if message_id:
+                    await record_message(owner_id, chat_id, message_id)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Outgoing message tracking failed")
+        return result
+
     async def send_message(self, *args: Any, **kwargs: Any):
-        return await super().send_message(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_message(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_photo(self, *args: Any, **kwargs: Any):
-        return await super().send_photo(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_photo(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_video(self, *args: Any, **kwargs: Any):
-        return await super().send_video(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_video(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_animation(self, *args: Any, **kwargs: Any):
-        return await super().send_animation(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_animation(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_audio(self, *args: Any, **kwargs: Any):
-        return await super().send_audio(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_audio(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_document(self, *args: Any, **kwargs: Any):
-        return await super().send_document(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_document(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_voice(self, *args: Any, **kwargs: Any):
-        return await super().send_voice(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_voice(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_video_note(self, *args: Any, **kwargs: Any):
-        return await super().send_video_note(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_video_note(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_sticker(self, *args: Any, **kwargs: Any):
-        return await super().send_sticker(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_sticker(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def send_media_group(self, *args: Any, **kwargs: Any):
-        return await super().send_media_group(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().send_media_group(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def copy_message(self, *args: Any, **kwargs: Any):
-        return await super().copy_message(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().copy_message(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def copy_messages(self, *args: Any, **kwargs: Any):
-        return await super().copy_messages(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().copy_messages(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_contact(self, *args: Any, **kwargs: Any):
+        result = await super().send_contact(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_location(self, *args: Any, **kwargs: Any):
+        result = await super().send_location(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_venue(self, *args: Any, **kwargs: Any):
+        result = await super().send_venue(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_poll(self, *args: Any, **kwargs: Any):
+        result = await super().send_poll(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_dice(self, *args: Any, **kwargs: Any):
+        result = await super().send_dice(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_invoice(self, *args: Any, **kwargs: Any):
+        result = await super().send_invoice(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_game(self, *args: Any, **kwargs: Any):
+        result = await super().send_game(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
+    async def send_paid_media(self, *args: Any, **kwargs: Any):
+        result = await super().send_paid_media(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
 
     async def forward_message(self, *args: Any, **kwargs: Any):
-        return await super().forward_message(*args, **self._protected_kwargs(args, kwargs))
+        result = await super().forward_message(*args, **self._protected_kwargs(args, kwargs))
+        return await self._track_private_result(args, kwargs, result)
+
