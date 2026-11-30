@@ -410,9 +410,58 @@ async def handle(self, update, context, q, owner, staff, a, role):
             except Exception:
                 pass
         return True
-    if a == 'a_history':
-        ps = await payment_history(owner)
-        text = '📜 Payment History\n\n' + '\n'.join((f"{('✅' if p['status'] == 'approved' else '❌')} {p['user_id']} ₹{p['amount']:g} {p['plan']}" for p in ps[:20]))
-        await q.edit_message_text(text, reply_markup=self.back())
+    if a == 'a_history' or a.startswith('a_history_'):
+        from database.seller_data import payment_history_daily_pages
+        try:
+            page_index = max(0, int(a.rsplit('_', 1)[1])) if a.startswith('a_history_') else 0
+        except (TypeError, ValueError):
+            page_index = 0
+
+        days = await payment_history_daily_pages(owner)
+        if not days:
+            await q.edit_message_text('📜 Payment History\\n\\nNo transactions found.', reply_markup=self.back())
+            return True
+
+        page_index = min(page_index, len(days) - 1)
+        _, day_payments = days[page_index]
+        date_label = day_payments[0].get('_history_local_date') or 'Date unavailable'
+        total_amount = sum(float(p.get('amount') or 0) for p in day_payments)
+        lines = ['📜 Payment History', '', f'📅 {date_label}  ({len(day_payments)} Transactions)', '']
+
+        method_labels = {
+            'manual': 'Manual', 'razorpay': 'Razorpay', 'cashfree': 'Cashfree',
+            'stars': 'Telegram Stars', 'telegram_stars': 'Telegram Stars',
+            'telegram-stars': 'Telegram Stars',
+        }
+        for index, payment in enumerate(day_payments, 1):
+            user_id = payment.get('user_id', 'Unknown')
+            user_data = await get_user(owner, int(user_id)) if str(user_id).isdigit() else None
+            username = payment.get('username') or (user_data or {}).get('username')
+            username_text = '@' + str(username).lstrip('@') if username else 'No Username'
+            amount = float(payment.get('amount') or 0)
+            validity = payment.get('duration_text') or payment.get('plan') or 'Unknown'
+            method_raw = str(payment.get('payment_method') or ('manual' if payment.get('screenshot_file_id') else 'unknown')).lower()
+            method = method_labels.get(method_raw, method_raw.replace('_', ' ').title())
+            time_text = payment.get('_history_local_time') or 'Time unavailable'
+            status_icon = '✅' if payment.get('status') == 'approved' else '❌'
+            lines.extend([
+                f'{status_icon} {index}. {username_text}',
+                f'🆔 ID: {user_id}  |  💰 ₹{amount:g}',
+                f'⏳ {validity}  |  💳 {method}  |  🕒 {time_text}',
+                '',
+            ])
+
+        lines.extend([
+            f'🪙 Total: ₹{total_amount:g}  |  Transactions: {len(day_payments)}',
+            f'📄 Page: {page_index + 1} / {len(days)}',
+        ])
+        nav = []
+        if page_index > 0:
+            nav.append(InlineKeyboardButton('⬅️ Previous', callback_data=f'a_history_{page_index - 1}'))
+        if page_index < len(days) - 1:
+            nav.append(InlineKeyboardButton('➡️ Next', callback_data=f'a_history_{page_index + 1}'))
+        keyboard = [nav] if nav else []
+        keyboard.append([InlineKeyboardButton('⬅️ Back', callback_data='a_home')])
+        await q.edit_message_text('\\n'.join(lines), reply_markup=InlineKeyboardMarkup(keyboard))
         return True
     return False
