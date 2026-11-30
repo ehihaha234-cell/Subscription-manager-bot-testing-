@@ -419,7 +419,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
 
         days = await payment_history_daily_pages(owner)
         if not days:
-            await q.edit_message_text('📜 Payment History\\n\\nNo transactions found.', reply_markup=self.back())
+            await q.edit_message_text('📜 Payment History\n\nNo transactions found.', reply_markup=self.back())
             return True
 
         page_index = min(page_index, len(days) - 1)
@@ -462,6 +462,6 @@ async def handle(self, update, context, q, owner, staff, a, role):
             nav.append(InlineKeyboardButton('➡️ Next', callback_data=f'a_history_{page_index + 1}'))
         keyboard = [nav] if nav else []
         keyboard.append([InlineKeyboardButton('⬅️ Back', callback_data='a_home')])
-        await q.edit_message_text('\\n'.join(lines), reply_markup=InlineKeyboardMarkup(keyboard))
+        await q.edit_message_text('\n'.join(lines), reply_markup=InlineKeyboardMarkup(keyboard))
         return True
     return False
