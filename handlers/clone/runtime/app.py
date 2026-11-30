@@ -498,6 +498,7 @@ class CloneRuntimeAppMixin:
             .concurrent_updates(1)
             .build()
         )
+        protected_bot._tracking_owner_id=int(data_owner_id)
         app.bot_data["seller_owner_id"]=int(data_owner_id)
         app.bot_data["data_owner_id"]=int(data_owner_id)
         app.bot_data["seller_account_id"]=int(seller_account_id)
