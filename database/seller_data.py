@@ -1113,6 +1113,35 @@ async def get_owner_payment_history_page(page=0, per_page=10):
     rows = await c(PAYMENTS).find(query).sort([("created_at", -1), ("updated_at", -1)]).skip(page * per_page).limit(per_page).to_list(length=per_page)
     return rows, total
 async def pending_payments(owner_id): return await c(PAYMENTS).find({"owner_id":owner_id,"status":"pending"}).sort("created_at",-1).to_list(length=50)
+
+async def payment_history_daily_pages(owner_id: int):
+    """Return approved/rejected payments grouped by IST calendar date, newest day first."""
+    rows = await c(PAYMENTS).find({
+        "owner_id": int(owner_id),
+        "status": {"$in": ["approved", "rejected"]},
+    }).sort([("created_at", -1), ("updated_at", -1)]).to_list(length=None)
+
+    ist = ZoneInfo("Asia/Kolkata")
+    grouped = {}
+    for row in rows:
+        stamp = row.get("processed_at") or row.get("updated_at") or row.get("created_at")
+        if isinstance(stamp, datetime):
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            local_stamp = stamp.astimezone(ist)
+            day_key = local_stamp.strftime("%Y-%m-%d")
+            row["_history_local_date"] = local_stamp.strftime("%d %B %Y")
+            row["_history_local_time"] = local_stamp.strftime("%I:%M %p")
+        else:
+            # Legacy records without a usable timestamp are grouped under an
+            # explicit unknown date rather than assigned an invented date.
+            day_key = "unknown"
+            row["_history_local_date"] = "Date unavailable"
+            row["_history_local_time"] = "Time unavailable"
+        grouped.setdefault(day_key, []).append(row)
+
+    return list(grouped.items())
+
 async def payment_history(owner_id): return await c(PAYMENTS).find({"owner_id":owner_id,"status":{"$in":["approved","rejected"]}}).sort("updated_at",-1).to_list(length=50)
 async def set_payment_status(owner_id,payment_id,status,admin_id,admin_name=None):
     now=datetime.now(timezone.utc)
