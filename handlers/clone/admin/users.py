@@ -192,6 +192,36 @@ async def _restore_plan_group_access_after_admin_extend(bot, owner, user_id, gro
     return {"sent": len(links), "links": links}
 
 
+async def _delete_tracked_private_messages(bot, owner, user_id):
+    """Delete tracked outgoing private-chat messages (Telegram permits only recent messages)."""
+    from database.banned_message_tracking import get_tracked_messages, clear_tracked_messages
+    message_ids = await get_tracked_messages(owner, user_id)
+    deleted = 0
+    failed = 0
+    for message_id in message_ids:
+        try:
+            await bot.delete_message(chat_id=int(user_id), message_id=int(message_id))
+            deleted += 1
+        except Exception:
+            # Includes Telegram's 48-hour limit, already-deleted messages and
+            # messages that cannot be deleted due to Telegram-side restrictions.
+            failed += 1
+    await clear_tracked_messages(owner, user_id)
+    return deleted, failed
+
+
+async def _complete_user_ban(bot, owner, user_id, reason, delete_messages=False):
+    await set_user_ban(owner, int(user_id), True, str(reason or ""))
+    if reason:
+        try:
+            await bot.send_message(int(user_id), f"🚫 You have been banned.\nReason: {reason}")
+        except Exception:
+            pass
+    if delete_messages:
+        return await _delete_tracked_private_messages(bot, owner, user_id)
+    return None
+
+
 async def handle(self, update, context, q, owner, staff, a, role):
     if a == 'a_users':
         context.user_data.clear()
@@ -488,7 +518,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
         await q.answer('Please use the Plan Group subscription selector.', show_alert=True)
         return True
 
-    if a.startswith('a_user_ban_'):
+    if a.startswith('a_user_ban_') and not a.startswith(('a_user_ban_mode_', 'a_user_ban_confirm_')):
         try:
             user_id = int(a.replace('a_user_ban_', ''))
         except (TypeError, ValueError):
@@ -498,8 +528,50 @@ async def handle(self, update, context, q, owner, staff, a, role):
             await q.answer('❌ User is not available in this account.', show_alert=True)
             return True
         context.user_data.clear()
+        kb = [
+            [InlineKeyboardButton('🚫 Ban User Only', callback_data=f'a_user_ban_mode_{user_id}_only')],
+            [InlineKeyboardButton('🗑 Ban + Delete Bot Messages', callback_data=f'a_user_ban_mode_{user_id}_delete')],
+            [InlineKeyboardButton('⬅ Back', callback_data=f'a_user_view_{user_id}')],
+        ]
+        await q.edit_message_text('🚫 Select Ban Action', reply_markup=InlineKeyboardMarkup(kb))
+        return True
+
+    if a.startswith('a_user_ban_mode_'):
+        try:
+            payload = a[len('a_user_ban_mode_'):]
+            user_id_text, mode = payload.rsplit('_', 1)
+            user_id = int(user_id_text)
+        except (TypeError, ValueError):
+            await q.answer('Invalid ban action.', show_alert=True)
+            return True
+        if mode not in ('only', 'delete') or not await _callback_user_allowed(owner, user_id):
+            await q.answer('❌ Invalid action or user.', show_alert=True)
+            return True
+        context.user_data.clear()
         context.user_data['wait_user_ban_reason'] = user_id
-        await q.edit_message_text('🚫 Send ban reason.', reply_markup=self.back(f'a_user_view_{user_id}'))
+        context.user_data['wait_user_ban_delete_messages'] = (mode == 'delete')
+        kb = [[InlineKeyboardButton('✅ Confirm', callback_data=f'a_user_ban_confirm_{user_id}_{mode}')],
+              [InlineKeyboardButton('⬅ Back', callback_data=f'a_user_ban_{user_id}')]]
+        await q.edit_message_text('🚫 Send banned reason', reply_markup=InlineKeyboardMarkup(kb))
+        return True
+
+    if a.startswith('a_user_ban_confirm_'):
+        try:
+            _, _, _, _, user_id_text, mode = a.split('_', 5)
+            user_id = int(user_id_text)
+        except (TypeError, ValueError):
+            await q.answer('Invalid confirmation.', show_alert=True)
+            return True
+        if mode not in ('only', 'delete') or not await _callback_user_allowed(owner, user_id):
+            await q.answer('❌ Invalid action or user.', show_alert=True)
+            return True
+        context.user_data.clear()
+        result = await _complete_user_ban(context.bot, owner, user_id, '', mode == 'delete')
+        await self.show_user_details(q, owner, user_id)
+        if result is not None:
+            await q.answer(f'Banned. Deleted {result[0]} tracked messages; {result[1]} could not be deleted.', show_alert=True)
+        else:
+            await q.answer('User banned without a reason.')
         return True
 
     if a.startswith('a_user_unban_'):
