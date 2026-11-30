@@ -74,7 +74,13 @@ class CloneRuntimeRecoveryMixin:
                     )
                     await finish_runtime_recovery(bot_id, True)
                     return True
-                last_error = "restart_bot returned False"
+                failed_record = await get_bot_by_bot_id(bot_id)
+                failed_status = str((failed_record or {}).get("runtime_status") or "unknown")
+                failed_detail = str((failed_record or {}).get("runtime_error") or "").strip()
+                last_error = (
+                    f"restart_bot returned False; status={failed_status}; "
+                    f"detail={failed_detail[:350]}"
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -105,6 +111,11 @@ class CloneRuntimeRecoveryMixin:
             )
         return False
 
+    async def _recover_one_limited(self, bot_id: int) -> bool:
+        """Limit watchdog recovery to the same concurrency as initial restore."""
+        async with self._restore_semaphore:
+            return await self._recover_bot_with_retry(bot_id)
+
     async def recover_dead_bots(self):
         """Recover stopped and unexpectedly missing active clone-bot runtimes."""
         if self._watchdog_lock.locked():
@@ -124,7 +135,6 @@ class CloneRuntimeRecoveryMixin:
                 if record.get("bot_id") is not None
             }
 
-            # Remove stale in-memory entries for bots that are no longer active.
             stale_ids = [
                 int(bot_id)
                 for bot_id in list(self._running)
@@ -157,12 +167,9 @@ class CloneRuntimeRecoveryMixin:
                     "skipped": False,
                 }
 
-            logger.warning(
-                "Clone bot watchdog recovery candidates: %s",
-                candidates,
-            )
+            logger.warning("Clone bot watchdog recovery candidates: %s", candidates)
             results = await asyncio.gather(
-                *(self._recover_bot_with_retry(bot_id) for bot_id in candidates),
+                *(self._recover_one_limited(bot_id) for bot_id in candidates),
                 return_exceptions=True,
             )
 
@@ -186,4 +193,3 @@ class CloneRuntimeRecoveryMixin:
                 "stale_removed": len(stale_ids),
                 "skipped": False,
             }
-
