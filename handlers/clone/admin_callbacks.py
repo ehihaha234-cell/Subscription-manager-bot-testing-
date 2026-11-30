@@ -108,6 +108,7 @@ class CloneAdminCallbacksMixin:
             context.user_data.pop("wait_user_group_duration_gid", None)
             context.user_data.pop("user_custom_duration_text", None)
             context.user_data.pop("wait_user_ban_reason", None)
+            context.user_data.pop("wait_user_ban_delete_messages", None)
 
         # Informational/status buttons intentionally perform no navigation.
         # They still need a registered callback path so Telegram's spinner closes.

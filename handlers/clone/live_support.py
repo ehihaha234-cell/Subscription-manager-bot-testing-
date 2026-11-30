@@ -640,16 +640,10 @@ class CloneLiveSupportMixin:
 
             if context.user_data.get("wait_user_ban_reason"):
                 user_id=int(context.user_data["wait_user_ban_reason"])
-                await set_user_ban(owner,user_id,True,text)
+                delete_messages=bool(context.user_data.get("wait_user_ban_delete_messages"))
+                from handlers.clone.admin.users import _complete_user_ban
+                await _complete_user_ban(context.bot, owner, user_id, text, delete_messages)
                 context.user_data.clear()
-
-                try:
-                    await context.bot.send_message(
-                        user_id,
-                        f"🚫 You have been banned.\nReason: {text}",
-                    )
-                except Exception:
-                    pass
 
                 await self.show_user_details(
                     _MessageQueryAdapter(update.effective_message),
