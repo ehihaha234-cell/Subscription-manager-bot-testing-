@@ -554,12 +554,12 @@ async def handle(self, update, context, q, owner, staff, a, role):
               [InlineKeyboardButton('⬅ Back', callback_data=f'a_user_ban_{user_id}')]]
         if mode == 'delete':
             header = (
-                '🗑 Ban + Delete Bot Messages\\n\\n'
-                '🚫 Send banned reason\\n\\n'
-                '⚠️ Bot messages up to 48 hours old can be deleted.'
+                '🗑 Bot + Delete Message\n\n'
+                '🔴 ⚠️ Bot messages up to 48 hours old can be deleted. 🔴\n\n'
+                '🚫 Send Banned reason'
             )
         else:
-            header = '🚫 Send banned reason'
+            header = '🚫 Send Ban reason'
         await q.edit_message_text(header, reply_markup=InlineKeyboardMarkup(kb))
         return True
 
