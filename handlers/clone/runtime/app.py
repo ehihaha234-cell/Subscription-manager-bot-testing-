@@ -8,7 +8,6 @@ from handlers.clone.forced_join_runtime import forced_join_request, forced_join_
 from handlers.clone.business_official_runtime import handle_business_connection, handle_business_message, handle_deleted_business_messages
 from telegram.ext import BusinessConnectionHandler, BusinessMessagesDeletedHandler, ChatJoinRequestHandler, ChatMemberHandler
 from telegram.request import HTTPXRequest
-from services.conversation_monitor import capture_incoming, publish as publish_conversation
 from uuid import uuid4
 import os
 import tempfile
@@ -504,29 +503,7 @@ class CloneRuntimeAppMixin:
         app.bot_data["data_owner_id"]=int(data_owner_id)
         app.bot_data["seller_account_id"]=int(seller_account_id)
         app.bot_data["seller_bot_id"]=int(bot_id or 0)
-        app.bot_data["bot_name"] = str(getattr(protected_bot, "username", "") or "")
-
-        # Capture outgoing text sent by clone-bot handlers without changing
-        # their delivery behavior. The main bot publishes logs to the owner forum.
-        _original_send_message = protected_bot.send_message
-        async def _monitored_send_message(*args, **kwargs):
-            result = await _original_send_message(*args, **kwargs)
-            try:
-                target = kwargs.get("chat_id", args[0] if args else None)
-                text_value = kwargs.get("text", args[1] if len(args) > 1 else "")
-                if target is not None:
-                    await publish_conversation(
-                        int(data_owner_id), int(bot_id or 0),
-                        str(getattr(protected_bot, "username", "") or "Clone Bot"),
-                        "📤 BOT REPLY", "Clone Bot", str(target), str(text_value or ""),
-                    )
-            except Exception:
-                logger.exception("Conversation monitor outgoing capture failed bot_id=%s", bot_id)
-            return result
-        protected_bot.send_message = _monitored_send_message
-
         app.add_error_handler(self.clone_error_handler)
-        app.add_handler(MessageHandler(filters.ALL, capture_incoming), group=-119)
         # Official Telegram Business updates must run before normal clone-bot
         # moderation/menu handlers.
         app.add_handler(BusinessConnectionHandler(handle_business_connection), group=-51)
