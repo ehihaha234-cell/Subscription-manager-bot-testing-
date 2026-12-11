@@ -164,6 +164,119 @@ async def _verify_cashfree_payment(
     return payment_id, {"order": order, "payment": successful}
 
 
+def _payu_base(mode: str) -> str:
+    return "https://test.payu.in" if str(mode or "live").lower() == "test" else "https://secure.payu.in"
+
+
+def _sha512(value: str) -> str:
+    return hashlib.sha512(value.encode("utf-8")).hexdigest()
+
+
+async def _create_payu(tx: dict, settings: dict) -> dict:
+    key = str(settings.get("merchant_key") or "").strip()
+    salt = str(settings.get("salt") or "").strip()
+    phone = "".join(ch for ch in str(settings.get("phone") or "") if ch.isdigit())
+    if not key or not salt or not (5 <= len(phone) <= 16):
+        raise GatewayError("PayU Merchant Key, Salt or fixed mobile number is missing/invalid")
+    if str(tx.get("currency") or "INR").upper() != "INR":
+        raise GatewayError("PayU Hosted Checkout supports INR transactions in this integration")
+    amount = f"{float(tx['amount']):.2f}"
+    txnid = str(tx["transaction_id"])
+    productinfo = str((tx.get("metadata") or {}).get("description") or tx.get("purpose") or "Subscription")[:100]
+    firstname = "Customer"
+    email = f"telegram{int(tx['payer_user_id'])}@example.com"
+    udf = ["", "", "", "", ""]
+    hash_string = "|".join([key, txnid, amount, productinfo, firstname, email, *udf]) + "||||||" + salt
+    payment_params = {
+        "key": key,
+        "txnid": txnid,
+        "amount": amount,
+        "productinfo": productinfo,
+        "firstname": firstname,
+        "email": email,
+        "phone": phone,
+        "surl": f"{_base_url()}/payment/return/{txnid}",
+        "furl": f"{_base_url()}/payment/return/{txnid}",
+        "curl": f"{_base_url()}/payment/return/{txnid}",
+        "udf1": "",
+        "udf2": "",
+        "udf3": "",
+        "udf4": "",
+        "udf5": "",
+        "hash": _sha512(hash_string),
+    }
+    return {
+        "gateway_order_id": txnid,
+        "checkout_url": f"{_base_url()}/checkout/payu/{txnid}",
+        "checkout_mode": "hosted_checkout",
+        "gateway_mode": str(settings.get("mode") or "live").lower(),
+        "payu_payment_params": payment_params,
+        "status": "pending",
+    }
+
+
+async def verify_and_fulfill_payu_return(transaction_id: str, payload: dict) -> tuple[bool, str]:
+    tx = await get_gateway_transaction(transaction_id)
+    if not tx or tx.get("gateway") != "payu":
+        raise GatewayError("PayU transaction not found")
+    cfg = await get_gateway_config(tx["scope"], tx["owner_id"], decrypt=True)
+    settings = (cfg.get("gateways") or {}).get("payu") or {}
+    key, salt = str(settings.get("merchant_key") or ""), str(settings.get("salt") or "")
+    if not key or not salt:
+        raise GatewayError("PayU credentials are missing")
+    if str(payload.get("txnid") or "") != transaction_id or str(payload.get("key") or "") != key:
+        raise GatewayError("PayU callback transaction/key mismatch")
+    callback_hash = str(payload.get("hash") or "").lower()
+    reverse_string = "|".join([
+        salt,
+        str(payload.get("status") or ""),
+        str(payload.get("udf5") or ""),
+        str(payload.get("udf4") or ""),
+        str(payload.get("udf3") or ""),
+        str(payload.get("udf2") or ""),
+        str(payload.get("udf1") or ""),
+        str(payload.get("email") or ""),
+        str(payload.get("firstname") or ""),
+        str(payload.get("productinfo") or ""),
+        str(payload.get("amount") or ""),
+        transaction_id,
+        key,
+    ])
+    expected_reverse_hash = _sha512(reverse_string)
+    if not callback_hash or not hmac.compare_digest(callback_hash, expected_reverse_hash):
+        raise GatewayError("PayU callback hash verification failed")
+    if not _amount_matches(payload.get("amount"), tx.get("amount")):
+        raise GatewayError("PayU callback amount mismatch")
+    # Reconcile against PayU's server-to-server Verify Payment API; browser callback alone never activates access.
+    command, var1 = "verify_payment", transaction_id
+    api_hash = _sha512(f"{key}|{command}|{var1}|{salt}")
+    endpoint = ("https://test.payu.in" if str(settings.get("mode") or "live").lower() == "test" else "https://info.payu.in") + "/merchant/postservice.php?form=2"
+    status, result = await _request_with_status("POST", endpoint, data={"key": key, "command": command, "var1": var1, "hash": api_hash}, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    if status >= 400:
+        raise GatewayError(f"PayU verification API HTTP {status}")
+    details = (result.get("transaction_details") or {}).get(transaction_id) or {}
+    if str(details.get("status") or "").lower() != "success":
+        return False, "PayU has not confirmed a successful payment yet"
+    if not _amount_matches(details.get("amt") or details.get("amount"), tx.get("amount")):
+        raise GatewayError("PayU amount mismatch")
+    if str(details.get("txnid") or transaction_id) != transaction_id:
+        raise GatewayError("PayU transaction ID mismatch")
+    payment_id = str(details.get("mihpayid") or payload.get("mihpayid") or "")
+    if not payment_id:
+        raise GatewayError("PayU payment reference is missing")
+    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification=result, last_gateway_event=payload)
+    work = await claim_transaction_fulfillment(transaction_id)
+    if not work:
+        current = await get_gateway_transaction(transaction_id)
+        return bool(current and current.get("status") == "fulfilled"), "already processed"
+    try:
+        await fulfill_transaction(work)
+    except Exception as exc:
+        await mark_transaction_fulfillment_retry(transaction_id, str(exc))
+        raise
+    return True, "processed"
+
+
 async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> dict:
     """Validate stored credentials without creating or charging a payment."""
     cfg = await get_gateway_config(scope, owner_id, decrypt=True)
@@ -181,6 +294,13 @@ async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> di
             "https://api.razorpay.com/v1/orders?count=1",
             headers={"Authorization": f"Basic {auth}"},
         )
+        return {"ok": True, "gateway": gateway, "mode": mode}
+    if gateway == "payu":
+        key, salt = settings.get("merchant_key"), settings.get("salt")
+        if not key or not salt:
+            raise GatewayError("PayU Merchant Key or Salt is missing")
+        if not (5 <= len("".join(ch for ch in str(settings.get("phone") or "") if ch.isdigit())) <= 16):
+            raise GatewayError("Set a valid fixed mobile number first")
         return {"ok": True, "gateway": gateway, "mode": mode}
     if gateway == "cashfree":
         # A missing test order should return 404 when authentication is valid.
@@ -207,6 +327,8 @@ async def create_checkout(transaction: dict) -> dict:
         result = await _create_razorpay(transaction, settings)
     elif gateway == "cashfree":
         result = await _create_cashfree(transaction, settings)
+    elif gateway == "payu":
+        result = await _create_payu(transaction, settings)
     elif gateway == "phonepe":
         result = await _create_phonepe(transaction, settings)
     elif gateway == "paytm":
