@@ -14,14 +14,16 @@ TRANSACTIONS = "gateway_transactions"
 EVENTS = "gateway_webhook_events"
 RAZORPAY_QR_POOL = "razorpay_qr_pool"
 
-SUPPORTED_GATEWAYS = ("razorpay", "cashfree")
+SUPPORTED_GATEWAYS = ("razorpay", "cashfree", "payu")
 SECRET_FIELDS = {
     "razorpay": {"key_secret", "webhook_secret"},
     "cashfree": {"client_secret"},
+    "payu": {"salt"},
 }
 REQUIRED_FIELDS = {
     "razorpay": ("key_id", "key_secret", "webhook_secret"),
     "cashfree": ("client_id", "client_secret"),
+    "payu": ("merchant_key", "salt", "phone"),
 }
 VALID_MODES = {"test", "live"}
 
