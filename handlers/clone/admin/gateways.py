@@ -128,14 +128,14 @@ async def handle(self, update, context, q, owner, staff, a, role):
         gateway = a.replace('a_pg_testconn_', '')
         try:
             await test_gateway_connection('seller', owner, gateway)
-            await q.edit_message_text(f'✅ {gateway.title()} connection successful.\n\n' + ('Credentials format verified; no payment was created.' if gateway == 'payu' else 'API access verified.'), reply_markup=self.back(f'a_pg_view_{gateway}'))
+            await q.edit_message_text(f'✅ {gateway.title()} connection successful.\n\n' + ('Settings format checked only. PayU Merchant Key/Salt have NOT been authenticated; complete a small test checkout to verify them.' if gateway == 'payu' else 'API access verified.'), reply_markup=self.back(f'a_pg_view_{gateway}'))
         except GatewayError as exc:
             await q.edit_message_text(f'❌ {gateway.title()} connection failed.\n\n{exc}', reply_markup=self.back(f'a_pg_view_{gateway}'))
         return True
     if a == 'a_pg_phone_payu':
         context.user_data.clear()
         context.user_data['wait_pg_phone'] = True
-        await q.edit_message_text('Send the fixed PayU mobile number (5-16 digits). The same configured number will be sent for every customer payment.', reply_markup=self.back('a_pg_view_payu'))
+        await q.edit_message_text('Send exactly 10 digits for the fixed PayU mobile number. The same configured number will be sent for every customer payment.', reply_markup=self.back('a_pg_view_payu'))
         return True
     if a.startswith('a_pg_creds_'):
         gateway = a.replace('a_pg_creds_', '')
