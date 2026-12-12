@@ -315,8 +315,8 @@ class CloneLiveSupportMixin:
             if context.user_data.get("wait_pg_phone"):
                 try:
                     digits = "".join(ch for ch in text if ch.isdigit())
-                    if not (5 <= len(digits) <= 16):
-                        raise ValueError("Enter a valid phone number (5-16 digits)")
+                    if len(digits) != 10:
+                        raise ValueError("Enter exactly 10 digits for the PayU mobile number")
                     await save_gateway_config("seller", owner, "payu", {"phone": digits})
                     context.user_data.clear()
                     await update.effective_message.reply_text("✅ PayU fixed mobile number saved securely.", reply_markup=self.back("a_pg_view_payu"))
