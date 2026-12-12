@@ -331,7 +331,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             result = await test_gateway_connection(scope, owner_id, gateway)
             await q.edit_message_text(
                 f"✅ {gateway.title()} connection successful.\n\n"
-                f"Mode: {'TEST / SANDBOX' if result.get('mode') == 'test' else 'LIVE'}\n" + ("Credentials format verified; no payment was created." if gateway == "payu" else "Account/API access verified."),
+                f"Mode: {'TEST / SANDBOX' if result.get('mode') == 'test' else 'LIVE'}\n" + ("Settings format checked only. PayU Merchant Key/Salt have NOT been authenticated; complete a small test checkout to verify them." if gateway == "payu" else "Account/API access verified."),
                 reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live")),
             )
         except GatewayError as exc:
@@ -355,7 +355,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "webhook_secret": "Razorpay Webhook Secret",
             "client_id": "Cashfree App ID / Client ID",
             "client_secret": "Cashfree Secret Key",
-            "phone": "PayU fixed mobile number (10-16 digits)",
+            "phone": "PayU fixed mobile number (10 digits)",
         }
         context.user_data["pgcfg_wait"] = {"scope": scope, "owner_id": owner_id, "gateway": gateway, "field": field}
         await q.edit_message_text(
@@ -385,8 +385,8 @@ async def gateway_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 raise ValueError("Value cannot be empty")
             if state["field"] == "phone":
                 raw = "".join(ch for ch in raw if ch.isdigit())
-                if not (5 <= len(raw) <= 16):
-                    raise ValueError("Enter a valid PayU mobile number (5-16 digits)")
+                if len(raw) != 10:
+                    raise ValueError("Enter exactly 10 digits for the PayU mobile number")
             payload = {state["field"]: raw}
         elif gateway == "razorpay" and len(values) == 2:
             payload = {"key_id": values[0], "key_secret": values[1]}
