@@ -176,8 +176,9 @@ async def _create_payu(tx: dict, settings: dict) -> dict:
     key = str(settings.get("merchant_key") or "").strip()
     salt = str(settings.get("salt") or "").strip()
     phone = "".join(ch for ch in str(settings.get("phone") or "") if ch.isdigit())
-    if not key or not salt or not (5 <= len(phone) <= 16):
-        raise GatewayError("PayU Merchant Key, Salt or fixed mobile number is missing/invalid")
+    # PayU India Hosted Checkout expects a 10-digit Indian mobile number.
+    if not key or not salt or len(phone) != 10:
+        raise GatewayError("PayU requires Merchant Key, Salt and a 10-digit fixed mobile number")
     if str(tx.get("currency") or "INR").upper() != "INR":
         raise GatewayError("PayU Hosted Checkout supports INR transactions in this integration")
     amount = f"{float(tx['amount']):.2f}"
@@ -221,13 +222,21 @@ async def verify_and_fulfill_payu_return(transaction_id: str, payload: dict) -> 
         raise GatewayError("PayU transaction not found")
     cfg = await get_gateway_config(tx["scope"], tx["owner_id"], decrypt=True)
     settings = (cfg.get("gateways") or {}).get("payu") or {}
-    key, salt = str(settings.get("merchant_key") or ""), str(settings.get("salt") or "")
+    # Use the environment captured when this payment was created. A later mode
+    # switch in settings must never make an old transaction verify against the
+    # wrong PayU environment.
+    mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").strip().lower()
+    if mode not in {"test", "live"}:
+        mode = "live"
+    key, salt = str(settings.get("merchant_key") or "").strip(), str(settings.get("salt") or "").strip()
     if not key or not salt:
         raise GatewayError("PayU credentials are missing")
     if str(payload.get("txnid") or "") != transaction_id or str(payload.get("key") or "") != key:
         raise GatewayError("PayU callback transaction/key mismatch")
     callback_hash = str(payload.get("hash") or "").lower()
-    reverse_string = "|".join([
+    # PayU adds an additional_charges prefix to the reverse hash when that
+    # field is present in its callback.
+    reverse_parts = [
         salt,
         str(payload.get("status") or ""),
         str(payload.get("udf5") or ""),
@@ -241,7 +250,11 @@ async def verify_and_fulfill_payu_return(transaction_id: str, payload: dict) -> 
         str(payload.get("amount") or ""),
         transaction_id,
         key,
-    ])
+    ]
+    additional_charges = str(payload.get("additionalCharges") or payload.get("additional_charges") or "").strip()
+    if additional_charges:
+        reverse_parts = [additional_charges] + reverse_parts
+    reverse_string = "|".join(reverse_parts)
     expected_reverse_hash = _sha512(reverse_string)
     if not callback_hash or not hmac.compare_digest(callback_hash, expected_reverse_hash):
         raise GatewayError("PayU callback hash verification failed")
@@ -250,7 +263,7 @@ async def verify_and_fulfill_payu_return(transaction_id: str, payload: dict) -> 
     # Reconcile against PayU's server-to-server Verify Payment API; browser callback alone never activates access.
     command, var1 = "verify_payment", transaction_id
     api_hash = _sha512(f"{key}|{command}|{var1}|{salt}")
-    endpoint = ("https://test.payu.in" if str(settings.get("mode") or "live").lower() == "test" else "https://info.payu.in") + "/merchant/postservice.php?form=2"
+    endpoint = ("https://test.payu.in" if mode == "test" else "https://info.payu.in") + "/merchant/postservice.php?form=2"
     status, result = await _request_with_status("POST", endpoint, data={"key": key, "command": command, "var1": var1, "hash": api_hash}, headers={"Content-Type": "application/x-www-form-urlencoded"})
     if status >= 400:
         raise GatewayError(f"PayU verification API HTTP {status}")
@@ -299,9 +312,11 @@ async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> di
         key, salt = settings.get("merchant_key"), settings.get("salt")
         if not key or not salt:
             raise GatewayError("PayU Merchant Key or Salt is missing")
-        if not (5 <= len("".join(ch for ch in str(settings.get("phone") or "") if ch.isdigit())) <= 16):
-            raise GatewayError("Set a valid fixed mobile number first")
-        return {"ok": True, "gateway": gateway, "mode": mode}
+        if len("".join(ch for ch in str(settings.get("phone") or "") if ch.isdigit())) != 10:
+            raise GatewayError("Set a valid 10-digit Indian fixed mobile number first")
+        # This is a local configuration check only; it does not authenticate
+        # the Merchant Key/Salt with PayU and must not be presented as a live test.
+        return {"ok": True, "gateway": gateway, "mode": mode, "credentials_verified": False}
     if gateway == "cashfree":
         # A missing test order should return 404 when authentication is valid.
         # Authentication failures return 401/403, so no real payment/order is created.
