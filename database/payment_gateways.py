@@ -18,12 +18,12 @@ SUPPORTED_GATEWAYS = ("razorpay", "cashfree", "payu")
 SECRET_FIELDS = {
     "razorpay": {"key_secret", "webhook_secret"},
     "cashfree": {"client_secret"},
-    "payu": {"salt"},
+    "payu": {"client_secret"},
 }
 REQUIRED_FIELDS = {
     "razorpay": ("key_id", "key_secret", "webhook_secret"),
     "cashfree": ("client_id", "client_secret"),
-    "payu": ("merchant_key", "salt", "phone"),
+    "payu": ("client_id", "client_secret", "merchant_id"),
 }
 VALID_MODES = {"test", "live"}
 
