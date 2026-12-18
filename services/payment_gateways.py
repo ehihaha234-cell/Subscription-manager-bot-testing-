@@ -25,6 +25,8 @@ from database.payment_gateways import (
     get_gateway_config,
     save_gateway_config,
     get_gateway_transaction,
+    list_pending_payu_transactions,
+    list_pending_payu_transactions,
     get_transaction_by_gateway_order,
     mark_transaction_failed,
     mark_transaction_fulfilled,
@@ -373,6 +375,59 @@ async def verify_and_fulfill_payu_status(transaction_id: str) -> tuple[bool, str
         await mark_transaction_fulfillment_retry(transaction_id, str(exc))
         raise
     return True, "processed"
+
+
+async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
+    """Background recovery for PayU payments when merchant webhooks are unavailable.
+
+    It checks pending Payment Links directly with PayU and activates subscriptions
+    only after the server-side transaction list confirms the matching amount.
+    """
+    transactions = await list_pending_payu_transactions(batch_size)
+    processed = 0
+    for tx in transactions:
+        transaction_id = str(tx.get("transaction_id") or "")
+        if not transaction_id:
+            continue
+        try:
+            verified, _ = await verify_and_fulfill_payu_status(transaction_id)
+            if verified:
+                processed += 1
+        except Exception:
+            logger.warning(
+                "PayU background status check failed transaction_id=%s",
+                transaction_id,
+                exc_info=True,
+            )
+    if transactions:
+        logger.info(
+            "PayU background polling checked=%s fulfilled=%s",
+            len(transactions), processed,
+        )
+    return processed
+
+
+async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
+    """Background polling for pending PayU Payment Links when webhooks are unavailable."""
+    transactions = await list_pending_payu_transactions(batch_size)
+    processed = 0
+    for tx in transactions:
+        transaction_id = str(tx.get("transaction_id") or "")
+        if not transaction_id:
+            continue
+        try:
+            verified, _ = await verify_and_fulfill_payu_status(transaction_id)
+            if verified:
+                processed += 1
+        except Exception:
+            logger.warning(
+                "PayU background status check failed transaction_id=%s",
+                transaction_id,
+                exc_info=True,
+            )
+    if transactions:
+        logger.info("PayU background polling checked=%s fulfilled=%s", len(transactions), processed)
+    return processed
 
 
 async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> dict:
