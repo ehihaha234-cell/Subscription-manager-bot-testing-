@@ -26,6 +26,7 @@ from database.payment_gateways import (
     save_gateway_config,
     get_gateway_transaction,
     list_pending_payu_transactions,
+    list_pending_payu_transactions,
     get_transaction_by_gateway_order,
     mark_transaction_failed,
     mark_transaction_fulfilled,
@@ -191,28 +192,8 @@ async def _payu_access_token(settings: dict, mode: str) -> str:
     token = str(data.get("access_token") or "")
     if status >= 400 or not token:
         detail = data.get("error_description") or data.get("message") or data.get("error") or data
-        logger.warning("PayU OAuth failed mode=%s http_status=%s response=%s", mode, status, _payu_safe_response(data))
-        raise GatewayError(f"PayU OAuth authentication failed (HTTP {status}): {detail}")
-    logger.info("PayU OAuth authentication succeeded mode=%s", mode)
+        raise GatewayError(f"PayU OAuth authentication failed: {detail}")
     return token
-
-
-def _payu_safe_response(data: Any) -> Any:
-    """Keep useful PayU diagnostics while redacting credentials and customer PII."""
-    if not isinstance(data, dict):
-        return str(data)[:1200]
-    hidden = {"access_token", "refresh_token", "client_secret", "authorization", "email", "phone", "mobile"}
-    safe = {}
-    for key, value in data.items():
-        if str(key).lower() in hidden:
-            safe[key] = "[REDACTED]"
-        elif isinstance(value, dict):
-            safe[key] = _payu_safe_response(value)
-        elif isinstance(value, list):
-            safe[key] = [_payu_safe_response(item) if isinstance(item, dict) else str(item)[:300] for item in value[:10]]
-        else:
-            safe[key] = str(value)[:500]
-    return safe
 
 
 async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **kwargs) -> dict:
@@ -222,50 +203,53 @@ async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **
         "Authorization": f"Bearer {token}",
         "merchantId": str(settings.get("merchant_id") or "").strip(),
     })
-    try:
-        status, data = await _request_with_status(method, url, headers=headers, **kwargs)
-    except Exception:
-        logger.exception("PayU API transport exception method=%s path=%s mode=%s", method, url.split("?", 1)[0], mode)
-        raise
-    response_status = data.get("status") if isinstance(data, dict) else None
-    logger.info(
-        "PayU API response method=%s path=%s mode=%s http_status=%s business_status=%s response=%s",
-        method, url.split("?", 1)[0], mode, status, response_status, _payu_safe_response(data),
-    )
+    status, data = await _request_with_status(method, url, headers=headers, **kwargs)
     # PayU Payment Links commonly returns HTTP 200 even for business errors.
-    if status >= 400 or (isinstance(data, dict) and data.get("status") not in (None, 0, "0", "success", "SUCCESS")):
-        detail = data.get("message") or data.get("msg") or data.get("error") or data if isinstance(data, dict) else data
-        raise GatewayError(f"PayU API error (HTTP {status}, status={response_status}): {detail}")
+    if status >= 400 or (isinstance(data, dict) and data.get("status") not in (None, 0, "0")):
+        raise GatewayError(f"PayU API error: {data.get('message') or data}")
     return data
 
 
 async def _create_payu(tx: dict, settings: dict) -> dict:
+    """Create a PayU Payment Link using the documented minimal API payload.
+
+    PayU invoiceNumber accepts only alphanumeric characters (max 25 chars).
+    Internal transaction IDs in this bot contain underscores, so they must
+    never be sent directly as invoiceNumber.
+    """
     if str(tx.get("currency") or "INR").upper() != "INR":
         raise GatewayError("PayU Payment Links supports INR transactions in this integration")
     if not settings.get("merchant_id"):
         raise GatewayError("PayU Merchant ID is missing")
+
+    amount = float(tx.get("amount") or 0)
+    # PayU Payment Links expects a whole-rupee integer for subAmount.
+    if amount <= 0 or not amount.is_integer():
+        raise GatewayError("PayU Payment Links accepts whole INR amounts only. Please use a plan amount without paise.")
+
     mode = str(settings.get("mode") or "live").lower()
     txnid = str(tx["transaction_id"])
-    description = str((tx.get("metadata") or {}).get("description") or tx.get("purpose") or "Subscription")[:180]
+    # 25 alphanumeric chars, unique per payment attempt and safe for PayU.
+    invoice_number = "P" + uuid4().hex[:24].upper()
+    description = str(
+        (tx.get("metadata") or {}).get("description")
+        or tx.get("purpose")
+        or "Subscription"
+    )[:255]
+    return_url = f"{_base_url()}/payment/return/{txnid}"
     payload = {
-        "subAmount": round(float(tx["amount"]), 2),
+        "subAmount": int(amount),
         "description": description,
         "source": "API",
-        "invoiceNumber": txnid,
-        "transactionId": txnid,
+        "invoiceNumber": invoice_number,
         "currency": "INR",
         "maxPaymentsAllowed": 1,
-        "isAmountFilledByCustomer": False,
         "isPartialPaymentAllowed": False,
         "viaEmail": False,
         "viaSms": False,
-        "successURL": f"{_base_url()}/payment/return/{txnid}",
-        "failureURL": f"{_base_url()}/payment/return/{txnid}",
-        "customAttributes": [
-            {"key": "transaction_id", "value": txnid},
-            {"key": "scope", "value": str(tx.get("scope") or "")},
-            {"key": "owner_id", "value": str(tx.get("owner_id") or 0)},
-        ],
+        # Payment Links API uses camelCase successUrl/failureUrl.
+        "successUrl": return_url,
+        "failureUrl": return_url,
     }
     response = await _payu_api_request(
         "POST", f"{_payu_base(mode)}/payment-links", settings, mode,
@@ -273,11 +257,17 @@ async def _create_payu(tx: dict, settings: dict) -> dict:
     )
     result = response.get("result") or {}
     payment_url = str(result.get("paymentLink") or result.get("payment_link") or "").strip()
-    if not payment_url.startswith("https://"):
-        raise GatewayError(f"PayU did not return a valid payment link: {response.get('message') or 'missing paymentLink'}")
+    if not payment_url.startswith(("https://", "http://")):
+        raise GatewayError(
+            f"PayU did not return a valid payment link: "
+            f"{response.get('message') or response.get('errorCode') or 'missing paymentLink'}"
+        )
+    # Store PayU's invoice number as gateway_order_id so webhook events can
+    # resolve the original internal transaction without exposing internal IDs.
+    returned_invoice = str(result.get("invoiceNumber") or invoice_number)
     return {
-        "gateway_order_id": txnid,
-        "gateway_payment_link_id": str(result.get("invoiceNumber") or txnid),
+        "gateway_order_id": returned_invoice,
+        "gateway_payment_link_id": returned_invoice,
         "checkout_url": payment_url,
         "gateway_mode": mode,
         "payu_payment_link_response": response,
@@ -433,6 +423,29 @@ async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
             "PayU background polling checked=%s fulfilled=%s",
             len(transactions), processed,
         )
+    return processed
+
+
+async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
+    """Background polling for pending PayU Payment Links when webhooks are unavailable."""
+    transactions = await list_pending_payu_transactions(batch_size)
+    processed = 0
+    for tx in transactions:
+        transaction_id = str(tx.get("transaction_id") or "")
+        if not transaction_id:
+            continue
+        try:
+            verified, _ = await verify_and_fulfill_payu_status(transaction_id)
+            if verified:
+                processed += 1
+        except Exception:
+            logger.warning(
+                "PayU background status check failed transaction_id=%s",
+                transaction_id,
+                exc_info=True,
+            )
+    if transactions:
+        logger.info("PayU background polling checked=%s fulfilled=%s", len(transactions), processed)
     return processed
 
 
