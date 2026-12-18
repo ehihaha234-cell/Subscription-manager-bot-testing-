@@ -165,119 +165,167 @@ async def _verify_cashfree_payment(
 
 
 def _payu_base(mode: str) -> str:
-    return "https://test.payu.in" if str(mode or "live").lower() == "test" else "https://secure.payu.in"
+    return "https://uatoneapi.payu.in" if str(mode or "live").lower() == "test" else "https://oneapi.payu.in"
 
 
-def _sha512(value: str) -> str:
-    return hashlib.sha512(value.encode("utf-8")).hexdigest()
+def _payu_auth_url(mode: str) -> str:
+    return "https://uat-accounts.payu.in/oauth/token" if str(mode or "live").lower() == "test" else "https://accounts.payu.in/oauth/token"
+
+
+async def _payu_access_token(settings: dict, mode: str) -> str:
+    client_id = str(settings.get("client_id") or "").strip()
+    client_secret = str(settings.get("client_secret") or "").strip()
+    if not client_id or not client_secret:
+        raise GatewayError("PayU Client ID or Client Secret is missing")
+    status, data = await _request_with_status(
+        "POST", _payu_auth_url(mode),
+        data={
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "scope": "create_payment_links read_payment_links",
+        },
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    token = str(data.get("access_token") or "")
+    if status >= 400 or not token:
+        detail = data.get("error_description") or data.get("message") or data.get("error") or data
+        raise GatewayError(f"PayU OAuth authentication failed: {detail}")
+    return token
+
+
+async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **kwargs) -> dict:
+    token = await _payu_access_token(settings, mode)
+    headers = dict(kwargs.pop("headers", {}) or {})
+    headers.update({
+        "Authorization": f"Bearer {token}",
+        "merchantId": str(settings.get("merchant_id") or "").strip(),
+    })
+    status, data = await _request_with_status(method, url, headers=headers, **kwargs)
+    # PayU Payment Links commonly returns HTTP 200 even for business errors.
+    if status >= 400 or (isinstance(data, dict) and data.get("status") not in (None, 0, "0")):
+        raise GatewayError(f"PayU API error: {data.get('message') or data}")
+    return data
 
 
 async def _create_payu(tx: dict, settings: dict) -> dict:
-    key = str(settings.get("merchant_key") or "").strip()
-    salt = str(settings.get("salt") or "").strip()
-    phone = "".join(ch for ch in str(settings.get("phone") or "") if ch.isdigit())
-    # PayU India Hosted Checkout expects a 10-digit Indian mobile number.
-    if not key or not salt or len(phone) != 10:
-        raise GatewayError("PayU requires Merchant Key, Salt and a 10-digit fixed mobile number")
     if str(tx.get("currency") or "INR").upper() != "INR":
-        raise GatewayError("PayU Hosted Checkout supports INR transactions in this integration")
-    amount = f"{float(tx['amount']):.2f}"
+        raise GatewayError("PayU Payment Links supports INR transactions in this integration")
+    if not settings.get("merchant_id"):
+        raise GatewayError("PayU Merchant ID is missing")
+    mode = str(settings.get("mode") or "live").lower()
     txnid = str(tx["transaction_id"])
-    productinfo = str((tx.get("metadata") or {}).get("description") or tx.get("purpose") or "Subscription")[:100]
-    firstname = "Customer"
-    email = f"telegram{int(tx['payer_user_id'])}@example.com"
-    udf = ["", "", "", "", ""]
-    hash_string = "|".join([key, txnid, amount, productinfo, firstname, email, *udf]) + "||||||" + salt
-    payment_params = {
-        "key": key,
-        "txnid": txnid,
-        "amount": amount,
-        "productinfo": productinfo,
-        "firstname": firstname,
-        "email": email,
-        "phone": phone,
-        "surl": f"{_base_url()}/payment/return/{txnid}",
-        "furl": f"{_base_url()}/payment/return/{txnid}",
-        "curl": f"{_base_url()}/payment/return/{txnid}",
-        "udf1": "",
-        "udf2": "",
-        "udf3": "",
-        "udf4": "",
-        "udf5": "",
-        "hash": _sha512(hash_string),
+    description = str((tx.get("metadata") or {}).get("description") or tx.get("purpose") or "Subscription")[:180]
+    payload = {
+        "subAmount": round(float(tx["amount"]), 2),
+        "description": description,
+        "source": "API",
+        "invoiceNumber": txnid,
+        "transactionId": txnid,
+        "currency": "INR",
+        "maxPaymentsAllowed": 1,
+        "isAmountFilledByCustomer": False,
+        "isPartialPaymentAllowed": False,
+        "viaEmail": False,
+        "viaSms": False,
+        "successURL": f"{_base_url()}/payment/return/{txnid}",
+        "failureURL": f"{_base_url()}/payment/return/{txnid}",
+        "customAttributes": [
+            {"key": "transaction_id", "value": txnid},
+            {"key": "scope", "value": str(tx.get("scope") or "")},
+            {"key": "owner_id", "value": str(tx.get("owner_id") or 0)},
+        ],
     }
+    response = await _payu_api_request(
+        "POST", f"{_payu_base(mode)}/payment-links", settings, mode,
+        json=payload, headers={"Content-Type": "application/json"},
+    )
+    result = response.get("result") or {}
+    payment_url = str(result.get("paymentLink") or result.get("payment_link") or "").strip()
+    if not payment_url.startswith("https://"):
+        raise GatewayError(f"PayU did not return a valid payment link: {response.get('message') or 'missing paymentLink'}")
     return {
         "gateway_order_id": txnid,
-        "checkout_url": f"{_base_url()}/checkout/payu/{txnid}",
-        "checkout_mode": "hosted_checkout",
-        "gateway_mode": str(settings.get("mode") or "live").lower(),
-        "payu_payment_params": payment_params,
+        "gateway_payment_link_id": str(result.get("invoiceNumber") or txnid),
+        "checkout_url": payment_url,
+        "gateway_mode": mode,
+        "payu_payment_link_response": response,
         "status": "pending",
     }
 
 
-async def verify_and_fulfill_payu_return(transaction_id: str, payload: dict) -> tuple[bool, str]:
+async def process_payu_webhook(payload: dict) -> tuple[bool, str]:
+    """Authenticate PayU Payment Links webhook and reconcile via Fetch Transactions API."""
+    # Payment Links webhooks normally carry `txnid`. Accept the documented
+    # invoice/transaction aliases as a defensive fallback, then resolve the
+    # record from our own unique transaction reference. This single endpoint
+    # can therefore serve every seller/merchant account without a seller ID
+    # in the webhook URL.
+    transaction_id = str(
+        payload.get("txnid")
+        or payload.get("transactionId")
+        or payload.get("invoiceNumber")
+        or payload.get("invoice_number")
+        or ""
+    ).strip()
+    if not transaction_id:
+        raise GatewayError("PayU webhook transaction/invoice reference is missing")
     tx = await get_gateway_transaction(transaction_id)
+    if not tx:
+        tx = await get_transaction_by_gateway_order("payu", transaction_id)
     if not tx or tx.get("gateway") != "payu":
-        raise GatewayError("PayU transaction not found")
+        raise GatewayError("PayU transaction not found for this webhook reference")
+    # Always use the internal ID after resolving the transaction. It is the
+    # key used by the existing idempotent fulfillment/recovery lifecycle.
+    transaction_id = str(tx.get("transaction_id") or transaction_id)
     cfg = await get_gateway_config(tx["scope"], tx["owner_id"], decrypt=True)
     settings = (cfg.get("gateways") or {}).get("payu") or {}
-    # Use the environment captured when this payment was created. A later mode
-    # switch in settings must never make an old transaction verify against the
-    # wrong PayU environment.
-    mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").strip().lower()
-    if mode not in {"test", "live"}:
-        mode = "live"
-    key, salt = str(settings.get("merchant_key") or "").strip(), str(settings.get("salt") or "").strip()
-    if not key or not salt:
-        raise GatewayError("PayU credentials are missing")
-    if str(payload.get("txnid") or "") != transaction_id or str(payload.get("key") or "") != key:
-        raise GatewayError("PayU callback transaction/key mismatch")
-    callback_hash = str(payload.get("hash") or "").lower()
-    # PayU adds an additional_charges prefix to the reverse hash when that
-    # field is present in its callback.
-    reverse_parts = [
-        salt,
-        str(payload.get("status") or ""),
-        str(payload.get("udf5") or ""),
-        str(payload.get("udf4") or ""),
-        str(payload.get("udf3") or ""),
-        str(payload.get("udf2") or ""),
-        str(payload.get("udf1") or ""),
-        str(payload.get("email") or ""),
-        str(payload.get("firstname") or ""),
-        str(payload.get("productinfo") or ""),
-        str(payload.get("amount") or ""),
-        transaction_id,
-        key,
-    ]
-    additional_charges = str(payload.get("additionalCharges") or payload.get("additional_charges") or "").strip()
-    if additional_charges:
-        reverse_parts = [additional_charges] + reverse_parts
-    reverse_string = "|".join(reverse_parts)
-    expected_reverse_hash = _sha512(reverse_string)
-    if not callback_hash or not hmac.compare_digest(callback_hash, expected_reverse_hash):
-        raise GatewayError("PayU callback hash verification failed")
+    client_secret = str(settings.get("client_secret") or "").strip()
+    if not client_secret:
+        raise GatewayError("PayU Client Secret is missing")
     if not _amount_matches(payload.get("amount"), tx.get("amount")):
-        raise GatewayError("PayU callback amount mismatch")
-    # Reconcile against PayU's server-to-server Verify Payment API; browser callback alone never activates access.
-    command, var1 = "verify_payment", transaction_id
-    api_hash = _sha512(f"{key}|{command}|{var1}|{salt}")
-    endpoint = ("https://test.payu.in" if mode == "test" else "https://info.payu.in") + "/merchant/postservice.php?form=2"
-    status, result = await _request_with_status("POST", endpoint, data={"key": key, "command": command, "var1": var1, "hash": api_hash}, headers={"Content-Type": "application/x-www-form-urlencoded"})
-    if status >= 400:
-        raise GatewayError(f"PayU verification API HTTP {status}")
-    details = (result.get("transaction_details") or {}).get(transaction_id) or {}
-    if str(details.get("status") or "").lower() != "success":
-        return False, "PayU has not confirmed a successful payment yet"
-    if not _amount_matches(details.get("amt") or details.get("amount"), tx.get("amount")):
-        raise GatewayError("PayU amount mismatch")
-    if str(details.get("txnid") or transaction_id) != transaction_id:
-        raise GatewayError("PayU transaction ID mismatch")
-    payment_id = str(details.get("mihpayid") or payload.get("mihpayid") or "")
+        raise GatewayError("PayU webhook amount mismatch")
+    reverse_parts = [
+        client_secret, str(payload.get("status") or ""),
+        "", "", "", "", "",
+        str(payload.get("udf5") or ""), str(payload.get("udf4") or ""),
+        str(payload.get("udf3") or ""), str(payload.get("udf2") or ""),
+        str(payload.get("udf1") or ""), str(payload.get("email") or ""),
+        str(payload.get("firstname") or ""), str(payload.get("productinfo") or ""),
+        str(payload.get("amount") or ""), transaction_id, str(payload.get("key") or ""),
+    ]
+    expected_hash = _sha512("|".join(reverse_parts))
+    received_hash = str(payload.get("hash") or "").strip().lower()
+    if not received_hash or not hmac.compare_digest(received_hash, expected_hash):
+        raise GatewayError("PayU webhook signature verification failed")
+    await mark_valid_webhook_received(tx["scope"], tx["owner_id"], "payu")
+    if tx.get("status") == "fulfilled":
+        return True, "already processed"
+    status_value = str(payload.get("status") or "").strip().lower()
+    event_key = f"{transaction_id}:{payload.get('mihpayid') or status_value}:{status_value}"
+    await reserve_webhook_event("payu", event_key, payload)
+    if status_value != "success":
+        if status_value == "failure":
+            if tx.get("status") not in {"paid", "paid_unfulfilled", "fulfilling", "fulfilled"}:
+                await mark_transaction_failed(transaction_id, str(payload.get("error_Message") or "PayU payment failed"), payload)
+            return False, "PayU payment failed"
+        await update_gateway_transaction(transaction_id, last_gateway_event=payload, status="pending")
+        return False, "PayU payment is pending"
+
+    mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").lower()
+    invoice_number = str(tx.get("gateway_payment_link_id") or transaction_id)
+    data = await _payu_api_request(
+        "GET", f"{_payu_base(mode)}/payment-links/{invoice_number}/txns?pageSize=50",
+        settings, mode,
+    )
+    rows = ((data.get("result") or {}).get("data") or [])
+    matching = next((row for row in rows if str(row.get("status") or "").lower() == "success" and _amount_matches(row.get("settledAmount"), tx.get("amount"))), None)
+    if not matching:
+        return False, "PayU has not confirmed a matching successful transaction yet"
+    payment_id = str(matching.get("transactionId") or payload.get("mihpayid") or "")
     if not payment_id:
         raise GatewayError("PayU payment reference is missing")
-    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification=result, last_gateway_event=payload)
+    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification=data, last_gateway_event=payload)
     work = await claim_transaction_fulfillment(transaction_id)
     if not work:
         current = await get_gateway_transaction(transaction_id)
@@ -309,14 +357,10 @@ async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> di
         )
         return {"ok": True, "gateway": gateway, "mode": mode}
     if gateway == "payu":
-        key, salt = settings.get("merchant_key"), settings.get("salt")
-        if not key or not salt:
-            raise GatewayError("PayU Merchant Key or Salt is missing")
-        if len("".join(ch for ch in str(settings.get("phone") or "") if ch.isdigit())) != 10:
-            raise GatewayError("Set a valid 10-digit Indian fixed mobile number first")
-        # This is a local configuration check only; it does not authenticate
-        # the Merchant Key/Salt with PayU and must not be presented as a live test.
-        return {"ok": True, "gateway": gateway, "mode": mode, "credentials_verified": False}
+        if not settings.get("merchant_id"):
+            raise GatewayError("PayU Merchant ID is missing")
+        await _payu_access_token(settings, mode)
+        return {"ok": True, "gateway": gateway, "mode": mode, "credentials_verified": True}
     if gateway == "cashfree":
         # A missing test order should return 404 when authentication is valid.
         # Authentication failures return 401/403, so no real payment/order is created.
