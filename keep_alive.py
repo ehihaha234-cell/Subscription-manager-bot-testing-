@@ -195,33 +195,40 @@ def payment_return(transaction_id):
         except Exception:
             message = "Payment is being verified. Please return to Telegram; automatic recovery will continue."
     elif tx and tx.get("gateway") == "payu":
-        # Browser redirects are not trusted for activation. PayU webhook performs
-        # signature verification and server-to-server transaction reconciliation.
-        message = "PayU is confirming your payment. Please return to Telegram; access will be delivered automatically after verification."
+        # Without webhook dashboard access, verify the Payment Link server-to-server
+        # when PayU redirects the customer back to this return page.
+        try:
+            from services.payment_gateways import verify_and_fulfill_payu_status
+            verified, result = _run(verify_and_fulfill_payu_status(transaction_id), timeout=60)
+            message = (
+                "Payment verified. Your subscription and private invite link have been sent in Telegram."
+                if verified else
+                "Payment is not confirmed yet. Keep this page open briefly; it will check again automatically."
+            )
+        except Exception:
+            message = "Payment status could not be confirmed yet. Please return to Telegram and try Check Payment again."
 
     title = "Payment verified" if verified else "Payment status is being verified"
     return (
         "<html><body style='font-family:sans-serif;text-align:center;padding:40px'>"
         f"<h2>{title}</h2>"
         f"<p>Transaction: {html.escape(str(transaction_id))}</p>"
-        f"<p>{message}</p>"
-        "</body></html>"
+        f"<p id='payment-status'>{message}</p>"
+        + (f"<script>let n=0;const poll=async()=>{{if(n++>=24)return;try{{const r=await fetch('/payment/payu/check/{html.escape(str(transaction_id))}');const d=await r.json();if(d.verified){{document.getElementById('payment-status').textContent='Payment verified. Please return to Telegram for your subscription link.';return;}}}}catch(e){{}}setTimeout(poll,5000);}};setTimeout(poll,3000);</script>" if tx and tx.get("gateway") == "payu" and not verified else "")
+        + "</body></html>"
     )
 
 
-@app.route("/webhooks/payu", methods=["POST"])
-def payu_payment_links_webhook():
-    """PayU Payment Links webhook; signature + API reconciliation happen in service."""
+@app.route("/payment/payu/check/<transaction_id>", methods=["GET"])
+def payu_payment_check(transaction_id):
     try:
-        payload = request.form.to_dict(flat=True)
-        from services.payment_gateways import process_payu_webhook
-        _run(process_payu_webhook(payload), timeout=60)
-    except Exception:
-        # A non-2xx response lets PayU retry transient verification/API failures.
+        from services.payment_gateways import verify_and_fulfill_payu_status
+        verified, result = _run(verify_and_fulfill_payu_status(transaction_id), timeout=60)
+        return jsonify({"verified": bool(verified), "message": str(result)}), 200
+    except Exception as exc:
         import logging
-        logging.getLogger(__name__).exception("PayU webhook processing failed")
-        return "Retry", 500
-    return "OK", 200
+        logging.getLogger(__name__).exception("PayU status polling failed")
+        return jsonify({"verified": False, "message": "Payment is still being checked"}), 200
 
 
 @app.route("/checkout/cashfree/<transaction_id>")
