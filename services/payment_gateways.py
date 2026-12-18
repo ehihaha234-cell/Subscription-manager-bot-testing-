@@ -338,6 +338,43 @@ async def process_payu_webhook(payload: dict) -> tuple[bool, str]:
     return True, "processed"
 
 
+
+
+async def verify_and_fulfill_payu_status(transaction_id: str) -> tuple[bool, str]:
+    """Verify PayU Payment Link status by server-side polling; no webhook required."""
+    tx = await get_gateway_transaction(transaction_id)
+    if not tx or tx.get("gateway") != "payu":
+        raise GatewayError("PayU transaction not found")
+    if tx.get("status") == "fulfilled":
+        return True, "already processed"
+    cfg = await get_gateway_config(tx["scope"], tx["owner_id"], decrypt=True)
+    settings = (cfg.get("gateways") or {}).get("payu") or {}
+    mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").lower()
+    invoice_number = str(tx.get("gateway_payment_link_id") or transaction_id)
+    data = await _payu_api_request(
+        "GET", f"{_payu_base(mode)}/payment-links/{invoice_number}/txns?pageSize=50",
+        settings, mode,
+    )
+    rows = ((data.get("result") or {}).get("data") or [])
+    matching = next((row for row in rows if str(row.get("status") or "").lower() == "success" and _amount_matches(row.get("settledAmount"), tx.get("amount"))), None)
+    if not matching:
+        return False, "PayU has not confirmed a successful matching payment yet"
+    payment_id = str(matching.get("transactionId") or matching.get("mihpayid") or "")
+    if not payment_id:
+        raise GatewayError("PayU payment reference is missing")
+    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification=data)
+    work = await claim_transaction_fulfillment(transaction_id)
+    if not work:
+        current = await get_gateway_transaction(transaction_id)
+        return bool(current and current.get("status") == "fulfilled"), "already processed"
+    try:
+        await fulfill_transaction(work)
+    except Exception as exc:
+        await mark_transaction_fulfillment_retry(transaction_id, str(exc))
+        raise
+    return True, "processed"
+
+
 async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> dict:
     """Validate stored credentials without creating or charging a payment."""
     cfg = await get_gateway_config(scope, owner_id, decrypt=True)
