@@ -26,7 +26,6 @@ from database.payment_gateways import (
     save_gateway_config,
     get_gateway_transaction,
     list_pending_payu_transactions,
-    list_pending_payu_transactions,
     get_transaction_by_gateway_order,
     mark_transaction_failed,
     mark_transaction_fulfilled,
@@ -192,8 +191,28 @@ async def _payu_access_token(settings: dict, mode: str) -> str:
     token = str(data.get("access_token") or "")
     if status >= 400 or not token:
         detail = data.get("error_description") or data.get("message") or data.get("error") or data
-        raise GatewayError(f"PayU OAuth authentication failed: {detail}")
+        logger.warning("PayU OAuth failed mode=%s http_status=%s response=%s", mode, status, _payu_safe_response(data))
+        raise GatewayError(f"PayU OAuth authentication failed (HTTP {status}): {detail}")
+    logger.info("PayU OAuth authentication succeeded mode=%s", mode)
     return token
+
+
+def _payu_safe_response(data: Any) -> Any:
+    """Keep useful PayU diagnostics while redacting credentials and customer PII."""
+    if not isinstance(data, dict):
+        return str(data)[:1200]
+    hidden = {"access_token", "refresh_token", "client_secret", "authorization", "email", "phone", "mobile"}
+    safe = {}
+    for key, value in data.items():
+        if str(key).lower() in hidden:
+            safe[key] = "[REDACTED]"
+        elif isinstance(value, dict):
+            safe[key] = _payu_safe_response(value)
+        elif isinstance(value, list):
+            safe[key] = [_payu_safe_response(item) if isinstance(item, dict) else str(item)[:300] for item in value[:10]]
+        else:
+            safe[key] = str(value)[:500]
+    return safe
 
 
 async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **kwargs) -> dict:
@@ -203,10 +222,20 @@ async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **
         "Authorization": f"Bearer {token}",
         "merchantId": str(settings.get("merchant_id") or "").strip(),
     })
-    status, data = await _request_with_status(method, url, headers=headers, **kwargs)
+    try:
+        status, data = await _request_with_status(method, url, headers=headers, **kwargs)
+    except Exception:
+        logger.exception("PayU API transport exception method=%s path=%s mode=%s", method, url.split("?", 1)[0], mode)
+        raise
+    response_status = data.get("status") if isinstance(data, dict) else None
+    logger.info(
+        "PayU API response method=%s path=%s mode=%s http_status=%s business_status=%s response=%s",
+        method, url.split("?", 1)[0], mode, status, response_status, _payu_safe_response(data),
+    )
     # PayU Payment Links commonly returns HTTP 200 even for business errors.
-    if status >= 400 or (isinstance(data, dict) and data.get("status") not in (None, 0, "0")):
-        raise GatewayError(f"PayU API error: {data.get('message') or data}")
+    if status >= 400 or (isinstance(data, dict) and data.get("status") not in (None, 0, "0", "success", "SUCCESS")):
+        detail = data.get("message") or data.get("msg") or data.get("error") or data if isinstance(data, dict) else data
+        raise GatewayError(f"PayU API error (HTTP {status}, status={response_status}): {detail}")
     return data
 
 
@@ -404,29 +433,6 @@ async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
             "PayU background polling checked=%s fulfilled=%s",
             len(transactions), processed,
         )
-    return processed
-
-
-async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
-    """Background polling for pending PayU Payment Links when webhooks are unavailable."""
-    transactions = await list_pending_payu_transactions(batch_size)
-    processed = 0
-    for tx in transactions:
-        transaction_id = str(tx.get("transaction_id") or "")
-        if not transaction_id:
-            continue
-        try:
-            verified, _ = await verify_and_fulfill_payu_status(transaction_id)
-            if verified:
-                processed += 1
-        except Exception:
-            logger.warning(
-                "PayU background status check failed transaction_id=%s",
-                transaction_id,
-                exc_info=True,
-            )
-    if transactions:
-        logger.info("PayU background polling checked=%s fulfilled=%s", len(transactions), processed)
     return processed
 
 
