@@ -249,6 +249,27 @@ async def update_gateway_transaction(transaction_id: str, **values) -> dict | No
     )
 
 
+async def list_pending_payu_transactions(limit: int = 100) -> list[dict]:
+    """Return PayU Payment Link transactions that still need server-side polling."""
+    cursor = _transactions().find({
+        "gateway": "payu",
+        "status": {"$in": ["created", "pending", "initiated"]},
+        "gateway_payment_link_id": {"$exists": True, "$nin": [None, ""]},
+    }).sort("created_at", 1).limit(max(1, min(int(limit), 500)))
+    return await cursor.to_list(length=max(1, min(int(limit), 500)))
+
+
+async def list_pending_payu_transactions(limit: int = 100) -> list[dict]:
+    """Return PayU Payment Link transactions that still need server-side polling."""
+    safe_limit = max(1, min(int(limit), 500))
+    cursor = _transactions().find({
+        "gateway": "payu",
+        "status": {"$in": ["created", "pending", "initiated"]},
+        "gateway_payment_link_id": {"$exists": True, "$nin": [None, ""]},
+    }).sort("created_at", 1).limit(safe_limit)
+    return await cursor.to_list(length=safe_limit)
+
+
 async def get_gateway_transaction(transaction_id: str) -> dict | None:
     return await _transactions().find_one({"transaction_id": transaction_id})
 
