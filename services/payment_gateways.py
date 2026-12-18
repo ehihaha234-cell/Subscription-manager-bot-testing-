@@ -211,45 +211,32 @@ async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **
 
 
 async def _create_payu(tx: dict, settings: dict) -> dict:
-    """Create a PayU Payment Link using the documented minimal API payload.
-
-    PayU invoiceNumber accepts only alphanumeric characters (max 25 chars).
-    Internal transaction IDs in this bot contain underscores, so they must
-    never be sent directly as invoiceNumber.
-    """
     if str(tx.get("currency") or "INR").upper() != "INR":
         raise GatewayError("PayU Payment Links supports INR transactions in this integration")
     if not settings.get("merchant_id"):
         raise GatewayError("PayU Merchant ID is missing")
-
-    amount = float(tx.get("amount") or 0)
-    # PayU Payment Links expects a whole-rupee integer for subAmount.
-    if amount <= 0 or not amount.is_integer():
-        raise GatewayError("PayU Payment Links accepts whole INR amounts only. Please use a plan amount without paise.")
-
     mode = str(settings.get("mode") or "live").lower()
     txnid = str(tx["transaction_id"])
-    # 25 alphanumeric chars, unique per payment attempt and safe for PayU.
-    invoice_number = "P" + uuid4().hex[:24].upper()
-    description = str(
-        (tx.get("metadata") or {}).get("description")
-        or tx.get("purpose")
-        or "Subscription"
-    )[:255]
-    return_url = f"{_base_url()}/payment/return/{txnid}"
+    description = str((tx.get("metadata") or {}).get("description") or tx.get("purpose") or "Subscription")[:180]
     payload = {
-        "subAmount": int(amount),
+        "subAmount": round(float(tx["amount"]), 2),
         "description": description,
         "source": "API",
-        "invoiceNumber": invoice_number,
+        "invoiceNumber": txnid,
+        "transactionId": txnid,
         "currency": "INR",
         "maxPaymentsAllowed": 1,
+        "isAmountFilledByCustomer": False,
         "isPartialPaymentAllowed": False,
         "viaEmail": False,
         "viaSms": False,
-        # Payment Links API uses camelCase successUrl/failureUrl.
-        "successUrl": return_url,
-        "failureUrl": return_url,
+        "successURL": f"{_base_url()}/payment/return/{txnid}",
+        "failureURL": f"{_base_url()}/payment/return/{txnid}",
+        "customAttributes": [
+            {"key": "transaction_id", "value": txnid},
+            {"key": "scope", "value": str(tx.get("scope") or "")},
+            {"key": "owner_id", "value": str(tx.get("owner_id") or 0)},
+        ],
     }
     response = await _payu_api_request(
         "POST", f"{_payu_base(mode)}/payment-links", settings, mode,
@@ -257,22 +244,30 @@ async def _create_payu(tx: dict, settings: dict) -> dict:
     )
     result = response.get("result") or {}
     payment_url = str(result.get("paymentLink") or result.get("payment_link") or "").strip()
-    if not payment_url.startswith(("https://", "http://")):
-        raise GatewayError(
-            f"PayU did not return a valid payment link: "
-            f"{response.get('message') or response.get('errorCode') or 'missing paymentLink'}"
-        )
-    # Store PayU's invoice number as gateway_order_id so webhook events can
-    # resolve the original internal transaction without exposing internal IDs.
-    returned_invoice = str(result.get("invoiceNumber") or invoice_number)
+    if not payment_url.startswith("https://"):
+        raise GatewayError(f"PayU did not return a valid payment link: {response.get('message') or 'missing paymentLink'}")
     return {
-        "gateway_order_id": returned_invoice,
-        "gateway_payment_link_id": returned_invoice,
+        "gateway_order_id": txnid,
+        "gateway_payment_link_id": str(result.get("invoiceNumber") or txnid),
         "checkout_url": payment_url,
         "gateway_mode": mode,
         "payu_payment_link_response": response,
         "status": "pending",
     }
+
+
+def _payu_transaction_details_url(mode: str, invoice_number: str) -> str:
+    """Build PayU transaction lookup URL with mandatory date-range parameters."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    today = datetime.now(ist).date()
+    data_from = (today - timedelta(days=365)).isoformat()
+    data_to = (today + timedelta(days=1)).isoformat()
+    # OneAPI's backend reports missing `dataFrom`; reference pages also label
+    # these filters `dateFrom`/`dateTo`, so send both spellings for compatibility.
+    return (
+        f"{_payu_base(mode)}/payment-links/{invoice_number}/txns"
+        f"?dataFrom={data_from}&dataTo={data_to}&dateFrom={data_from}&dateTo={data_to}&pageSize=50"
+    )
 
 
 async def process_payu_webhook(payload: dict) -> tuple[bool, str]:
@@ -336,7 +331,7 @@ async def process_payu_webhook(payload: dict) -> tuple[bool, str]:
     mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").lower()
     invoice_number = str(tx.get("gateway_payment_link_id") or transaction_id)
     data = await _payu_api_request(
-        "GET", f"{_payu_base(mode)}/payment-links/{invoice_number}/txns?pageSize=50",
+        "GET", _payu_transaction_details_url(mode, invoice_number),
         settings, mode,
     )
     rows = ((data.get("result") or {}).get("data") or [])
@@ -373,7 +368,7 @@ async def verify_and_fulfill_payu_status(transaction_id: str) -> tuple[bool, str
     mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").lower()
     invoice_number = str(tx.get("gateway_payment_link_id") or transaction_id)
     data = await _payu_api_request(
-        "GET", f"{_payu_base(mode)}/payment-links/{invoice_number}/txns?pageSize=50",
+        "GET", _payu_transaction_details_url(mode, invoice_number),
         settings, mode,
     )
     rows = ((data.get("result") or {}).get("data") or [])
