@@ -312,17 +312,6 @@ class CloneLiveSupportMixin:
                 except Exception as exc:
                     await update.effective_message.reply_text(f"❌ {exc}")
                 return
-            if context.user_data.get("wait_pg_phone"):
-                try:
-                    digits = "".join(ch for ch in text if ch.isdigit())
-                    if len(digits) != 10:
-                        raise ValueError("Enter exactly 10 digits for the PayU mobile number")
-                    await save_gateway_config("seller", owner, "payu", {"phone": digits})
-                    context.user_data.clear()
-                    await update.effective_message.reply_text("✅ PayU fixed mobile number saved securely.", reply_markup=self.back("a_pg_view_payu"))
-                except Exception as exc:
-                    await update.effective_message.reply_text(f"❌ {exc}")
-                return
             gateway=context.user_data.get("wait_pg_credentials")
             if gateway:
                 values=[x.strip() for x in text.split("|")]
@@ -331,8 +320,8 @@ class CloneLiveSupportMixin:
                         payload={"key_id":values[0],"key_secret":values[1]}
                     elif gateway=="cashfree" and len(values)==2:
                         payload={"client_id":values[0],"client_secret":values[1]}
-                    elif gateway=="payu" and len(values)==2:
-                        payload={"merchant_key":values[0],"salt":values[1]}
+                    elif gateway=="payu" and len(values)==3:
+                        payload={"client_id":values[0],"client_secret":values[1],"merchant_id":values[2]}
                     elif gateway=="phonepe" and len(values)==5:
                         payload={"client_id":values[0],"client_version":values[1],"client_secret":values[2],"webhook_username":values[3],"webhook_password":values[4]}
                     elif gateway=="paytm" and len(values)==3:
