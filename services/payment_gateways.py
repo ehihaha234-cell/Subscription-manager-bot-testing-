@@ -211,44 +211,72 @@ async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **
 
 
 async def _create_payu(tx: dict, settings: dict) -> dict:
+    """Create a PayU Payment Link using the documented OAuth2 API payload."""
     if str(tx.get("currency") or "INR").upper() != "INR":
         raise GatewayError("PayU Payment Links supports INR transactions in this integration")
     if not settings.get("merchant_id"):
         raise GatewayError("PayU Merchant ID is missing")
+
     mode = str(settings.get("mode") or "live").lower()
     txnid = str(tx["transaction_id"])
-    description = str((tx.get("metadata") or {}).get("description") or tx.get("purpose") or "Subscription")[:180]
+    amount = float(tx.get("amount") or 0)
+    # PayU documents subAmount as a whole-INR integer. Reject fractions rather
+    # than silently collecting a different amount from the subscription price.
+    if amount <= 0 or not amount.is_integer():
+        raise GatewayError("PayU Payment Links requires a whole-rupee amount (e.g. ₹100)")
+
+    description = str(
+        (tx.get("metadata") or {}).get("description")
+        or tx.get("purpose")
+        or "Subscription"
+    )[:255]
+    # PayU requires invoiceNumber to be unique, alphanumeric and <= 25 chars.
+    # Internal transaction IDs (e.g. gtw_<uuid>) do not satisfy that contract.
+    invoice_number = "PL" + uuid4().hex[:20].upper()
     payload = {
-        "subAmount": round(float(tx["amount"]), 2),
+        "subAmount": int(round(amount)),
         "description": description,
         "source": "API",
-        "invoiceNumber": txnid,
-        "transactionId": txnid,
+        "invoiceNumber": invoice_number,
         "currency": "INR",
         "maxPaymentsAllowed": 1,
         "isAmountFilledByCustomer": False,
         "isPartialPaymentAllowed": False,
         "viaEmail": False,
         "viaSms": False,
-        "successURL": f"{_base_url()}/payment/return/{txnid}",
-        "failureURL": f"{_base_url()}/payment/return/{txnid}",
-        "customAttributes": [
-            {"key": "transaction_id", "value": txnid},
-            {"key": "scope", "value": str(tx.get("scope") or "")},
-            {"key": "owner_id", "value": str(tx.get("owner_id") or 0)},
-        ],
+        "successUrl": f"{_base_url()}/payment/return/{txnid}",
+        "failureUrl": f"{_base_url()}/payment/return/{txnid}",
+        "udf": {
+            "udf1": txnid[:255],
+            "udf2": str(tx.get("scope") or "")[:255],
+            "udf3": str(tx.get("owner_id") or 0)[:255],
+        },
     }
-    response = await _payu_api_request(
-        "POST", f"{_payu_base(mode)}/payment-links", settings, mode,
-        json=payload, headers={"Content-Type": "application/json"},
-    )
+    try:
+        response = await _payu_api_request(
+            "POST", f"{_payu_base(mode)}/payment-links", settings, mode,
+            json=payload, headers={"Content-Type": "application/json"},
+        )
+    except Exception:
+        # Log request diagnostics without credentials or customer secrets.
+        logger.exception(
+            "PayU payment-link creation failed transaction_id=%s invoice_number=%s mode=%s payload_keys=%s",
+            txnid, invoice_number, mode, sorted(payload.keys()),
+        )
+        raise
+
     result = response.get("result") or {}
     payment_url = str(result.get("paymentLink") or result.get("payment_link") or "").strip()
-    if not payment_url.startswith("https://"):
-        raise GatewayError(f"PayU did not return a valid payment link: {response.get('message') or 'missing paymentLink'}")
+    if not payment_url.startswith(("https://", "http://")):
+        raise GatewayError(
+            f"PayU did not return a valid payment link (status={response.get('status')}, "
+            f"message={response.get('message') or 'missing paymentLink'})"
+        )
+    returned_invoice = str(result.get("invoiceNumber") or invoice_number)
     return {
-        "gateway_order_id": txnid,
-        "gateway_payment_link_id": str(result.get("invoiceNumber") or txnid),
+        # gateway_order_id is used by webhook lookup; keep PayU's invoice here.
+        "gateway_order_id": returned_invoice,
+        "gateway_payment_link_id": returned_invoice,
         "checkout_url": payment_url,
         "gateway_mode": mode,
         "payu_payment_link_response": response,
