@@ -195,17 +195,9 @@ def payment_return(transaction_id):
         except Exception:
             message = "Payment is being verified. Please return to Telegram; automatic recovery will continue."
     elif tx and tx.get("gateway") == "payu":
-        try:
-            from services.payment_gateways import verify_and_fulfill_payu_return
-            callback_payload = request.form.to_dict(flat=True) if request.method == "POST" else request.args.to_dict(flat=True)
-            verified, result = _run(verify_and_fulfill_payu_return(transaction_id, callback_payload), timeout=60)
-            message = (
-                "Payment verified. Your subscription and private invite link have been sent in Telegram."
-                if verified
-                else "PayU has not confirmed the payment yet. Please return to Telegram; verification will continue."
-            )
-        except Exception as exc:
-            message = "Payment is being verified. Please return to Telegram; automatic recovery will continue."
+        # Browser redirects are not trusted for activation. PayU webhook performs
+        # signature verification and server-to-server transaction reconciliation.
+        message = "PayU is confirming your payment. Please return to Telegram; access will be delivered automatically after verification."
 
     title = "Payment verified" if verified else "Payment status is being verified"
     return (
@@ -217,26 +209,19 @@ def payment_return(transaction_id):
     )
 
 
-@app.route("/checkout/payu/<transaction_id>")
-def payu_checkout(transaction_id):
-    from database.payment_gateways import get_gateway_transaction
-
-    tx = _run(get_gateway_transaction(transaction_id))
-    if not tx or tx.get("gateway") != "payu" or tx.get("status") not in {"created", "pending"}:
-        return "Invalid or expired PayU payment session", 404
-    params = (tx.get("payu_payment_params") or {})
-    if not params:
-        return "PayU checkout parameters are unavailable", 404
-    mode = str(tx.get("gateway_mode") or "live").lower()
-    endpoint = "https://test.payu.in/_payment" if mode == "test" else "https://secure.payu.in/_payment"
-    hidden = "".join(
-        f"<input type='hidden' name='{html.escape(str(k), quote=True)}' value='{html.escape(str(v), quote=True)}'>"
-        for k, v in params.items()
-    )
-    return ("""<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>PayU Secure Checkout</title></head>
-<body style='font-family:Arial,sans-serif;text-align:center;padding:32px'><h2>Redirecting to PayU Secure Checkout</h2><p>Please wait…</p>
-<form id='payu-form' method='post' action='""" + html.escape(endpoint, quote=True) + """'>""" + hidden + """<button type='submit'>Continue to PayU</button></form>
-<script>document.getElementById('payu-form').submit();</script></body></html>""")
+@app.route("/webhooks/payu", methods=["POST"])
+def payu_payment_links_webhook():
+    """PayU Payment Links webhook; signature + API reconciliation happen in service."""
+    try:
+        payload = request.form.to_dict(flat=True)
+        from services.payment_gateways import process_payu_webhook
+        _run(process_payu_webhook(payload), timeout=60)
+    except Exception:
+        # A non-2xx response lets PayU retry transient verification/API failures.
+        import logging
+        logging.getLogger(__name__).exception("PayU webhook processing failed")
+        return "Retry", 500
+    return "OK", 200
 
 
 @app.route("/checkout/cashfree/<transaction_id>")

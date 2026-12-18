@@ -52,6 +52,9 @@ CLIENT_ID | CLIENT_VERSION | CLIENT_SECRET | WEBHOOK_USERNAME | WEBHOOK_PASSWORD
 
 Paytm:
 MID | MERCHANT_KEY | WEBSITE_NAME
+
+PayU Payment Links:
+CLIENT_ID | CLIENT_SECRET | MERCHANT_ID
 ```
 
 ## Webhook URLs
@@ -65,6 +68,7 @@ https://YOUR-DOMAIN/webhooks/razorpay/owner/0
 https://YOUR-DOMAIN/webhooks/cashfree/owner/0
 https://YOUR-DOMAIN/webhooks/phonepe/owner/0
 https://YOUR-DOMAIN/webhooks/paytm/owner/0
+https://YOUR-DOMAIN/webhooks/payu
 ```
 
 Seller merchant account, where `SELLER_TELEGRAM_ID` is the seller's numeric Telegram ID:
@@ -75,6 +79,8 @@ https://YOUR-DOMAIN/webhooks/cashfree/seller/SELLER_TELEGRAM_ID
 https://YOUR-DOMAIN/webhooks/phonepe/seller/SELLER_TELEGRAM_ID
 https://YOUR-DOMAIN/webhooks/paytm/seller/SELLER_TELEGRAM_ID
 ```
+
+**PayU — one central webhook for the whole SaaS:** The bot has one shared endpoint: `https://YOUR-DOMAIN/webhooks/payu` (replace `YOUR-DOMAIN` with the public HTTPS domain configured as `PUBLIC_BASE_URL` on your server). Do not create a different URL for each seller and do not add seller IDs to this URL. Each seller must register this exact same URL once inside their own PayU merchant dashboard under **Settings → Webhooks** (and the owner registers it in the owner's merchant account if the owner also accepts PayU payments). PayU sends the transaction reference (`txnid`); the bot looks up its own transaction record to identify the correct seller/owner, loads that merchant's encrypted Client Secret, verifies the signature, and reconciles the payment with PayU before activating anything. Sellers do not need to know or configure any other seller's details. PayU Payment Links uses OAuth2 Client ID + Client Secret and Merchant ID; it does not use Merchant Salt. Keep each merchant's Test credentials in Test Mode and Live credentials in Live Mode. If the Webhooks or Payment Links API access is missing from a seller's dashboard, that seller must ask PayU to enable it for that merchant account.
 
 Cashfree's notify URL and Paytm callback URL are also included automatically while creating each transaction. Razorpay and PhonePe webhooks must be configured in their merchant dashboards.
 
