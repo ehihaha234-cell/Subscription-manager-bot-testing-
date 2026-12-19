@@ -26,7 +26,6 @@ from database.payment_gateways import (
     save_gateway_config,
     get_gateway_transaction,
     list_pending_payu_transactions,
-    list_pending_payu_transactions,
     get_transaction_by_gateway_order,
     mark_transaction_failed,
     mark_transaction_fulfilled,
@@ -202,6 +201,7 @@ async def _payu_api_request(method: str, url: str, settings: dict, mode: str, **
     headers.update({
         "Authorization": f"Bearer {token}",
         "merchantId": str(settings.get("merchant_id") or "").strip(),
+        "mid": str(settings.get("merchant_id") or "").strip(),
     })
     status, data = await _request_with_status(method, url, headers=headers, **kwargs)
     # PayU Payment Links commonly returns HTTP 200 even for business errors.
@@ -284,17 +284,24 @@ async def _create_payu(tx: dict, settings: dict) -> dict:
     }
 
 
+async def _payu_fetch_link(mode: str, invoice_number: str, settings: dict) -> dict:
+    """Fetch the authoritative status of one PayU Payment Link."""
+    return await _payu_api_request(
+        "GET", f"{_payu_base(mode)}/payment-links/{invoice_number}",
+        settings, mode,
+    )
+
+
 def _payu_transaction_details_url(mode: str, invoice_number: str) -> str:
     """Build PayU transaction lookup URL with mandatory date-range parameters."""
     ist = timezone(timedelta(hours=5, minutes=30))
     today = datetime.now(ist).date()
     data_from = (today - timedelta(days=365)).isoformat()
     data_to = (today + timedelta(days=1)).isoformat()
-    # OneAPI's backend reports missing `dataFrom`; reference pages also label
-    # these filters `dateFrom`/`dateTo`, so send both spellings for compatibility.
+    # PayU Fetch Transaction Details documents dateFrom/dateTo (not dataFrom).
     return (
         f"{_payu_base(mode)}/payment-links/{invoice_number}/txns"
-        f"?dataFrom={data_from}&dataTo={data_to}&dateFrom={data_from}&dateTo={data_to}&pageSize=50"
+        f"?dateFrom={data_from}&dateTo={data_to}&pageSize=50"
     )
 
 
@@ -349,27 +356,46 @@ async def process_payu_webhook(payload: dict) -> tuple[bool, str]:
     event_key = f"{transaction_id}:{payload.get('mihpayid') or status_value}:{status_value}"
     await reserve_webhook_event("payu", event_key, payload)
     if status_value != "success":
-        if status_value == "failure":
-            if tx.get("status") not in {"paid", "paid_unfulfilled", "fulfilling", "fulfilled"}:
-                await mark_transaction_failed(transaction_id, str(payload.get("error_Message") or "PayU payment failed"), payload)
-            return False, "PayU payment failed"
-        await update_gateway_transaction(transaction_id, last_gateway_event=payload, status="pending")
-        return False, "PayU payment is pending"
+        # PayU sends failure events for individual checkout attempts. A link can
+        # remain active and a later UPI/QR attempt can still be successful.
+        await update_gateway_transaction(
+            transaction_id,
+            last_gateway_event=payload,
+            last_attempt_status=status_value or "pending",
+            last_attempt_failure=str(payload.get("error_Message") or payload.get("error") or "")[:500],
+            status="pending",
+        )
+        return False, "This PayU payment attempt did not succeed; link remains under reconciliation"
 
     mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").lower()
     invoice_number = str(tx.get("gateway_payment_link_id") or transaction_id)
+    # First fetch the link itself. PayU's link status becomes "paid" after a
+    # successful QR/UPI payment, even if an earlier checkout attempt failed.
+    link_data = await _payu_fetch_link(mode, invoice_number, settings)
+    link_result = link_data.get("result") or {}
+    link_status = str(link_result.get("status") or "").strip().lower()
     data = await _payu_api_request(
         "GET", _payu_transaction_details_url(mode, invoice_number),
         settings, mode,
     )
-    rows = ((data.get("result") or {}).get("data") or [])
-    matching = next((row for row in rows if str(row.get("status") or "").lower() == "success" and _amount_matches(row.get("settledAmount"), tx.get("amount"))), None)
+    result_data = data.get("result") or {}
+    rows = result_data.get("data") or result_data.get("transactions") or []
+    matching = next((
+        row for row in rows
+        if str(row.get("status") or row.get("txnStatus") or "").lower() in {"success", "successful", "paid"}
+        and any(_amount_matches(row.get(field), tx.get("amount")) for field in ("settledAmount", "amount", "txnAmount", "transactionAmount"))
+    ), None)
+    if not matching and link_status == "paid":
+        logger.warning(
+            "PayU link is marked paid but no matching successful transaction row found transaction_id=%s invoice=%s",
+            transaction_id, invoice_number,
+        )
     if not matching:
         return False, "PayU has not confirmed a matching successful transaction yet"
     payment_id = str(matching.get("transactionId") or payload.get("mihpayid") or "")
     if not payment_id:
         raise GatewayError("PayU payment reference is missing")
-    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification=data, last_gateway_event=payload)
+    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification={"link": link_data, "transactions": data}, last_gateway_event=payload)
     work = await claim_transaction_fulfillment(transaction_id)
     if not work:
         current = await get_gateway_transaction(transaction_id)
@@ -395,18 +421,33 @@ async def verify_and_fulfill_payu_status(transaction_id: str) -> tuple[bool, str
     settings = (cfg.get("gateways") or {}).get("payu") or {}
     mode = str(tx.get("gateway_mode") or settings.get("mode") or "live").lower()
     invoice_number = str(tx.get("gateway_payment_link_id") or transaction_id)
+    # First fetch the link itself. PayU's link status becomes "paid" after a
+    # successful QR/UPI payment, even if an earlier checkout attempt failed.
+    link_data = await _payu_fetch_link(mode, invoice_number, settings)
+    link_result = link_data.get("result") or {}
+    link_status = str(link_result.get("status") or "").strip().lower()
     data = await _payu_api_request(
         "GET", _payu_transaction_details_url(mode, invoice_number),
         settings, mode,
     )
-    rows = ((data.get("result") or {}).get("data") or [])
-    matching = next((row for row in rows if str(row.get("status") or "").lower() == "success" and _amount_matches(row.get("settledAmount"), tx.get("amount"))), None)
+    result_data = data.get("result") or {}
+    rows = result_data.get("data") or result_data.get("transactions") or []
+    matching = next((
+        row for row in rows
+        if str(row.get("status") or row.get("txnStatus") or "").lower() in {"success", "successful", "paid"}
+        and any(_amount_matches(row.get(field), tx.get("amount")) for field in ("settledAmount", "amount", "txnAmount", "transactionAmount"))
+    ), None)
+    if not matching and link_status == "paid":
+        logger.warning(
+            "PayU link is marked paid but no matching successful transaction row found transaction_id=%s invoice=%s",
+            transaction_id, invoice_number,
+        )
     if not matching:
         return False, "PayU has not confirmed a successful matching payment yet"
     payment_id = str(matching.get("transactionId") or matching.get("mihpayid") or "")
     if not payment_id:
         raise GatewayError("PayU payment reference is missing")
-    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification=data)
+    await update_gateway_transaction(transaction_id, status="paid", gateway_payment_id=payment_id, server_verification={"link": link_data, "transactions": data})
     work = await claim_transaction_fulfillment(transaction_id)
     if not work:
         current = await get_gateway_transaction(transaction_id)
@@ -420,10 +461,10 @@ async def verify_and_fulfill_payu_status(transaction_id: str) -> tuple[bool, str
 
 
 async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
-    """Background recovery for PayU payments when merchant webhooks are unavailable.
+    """Reconcile every unresolved PayU link, including links with failed attempts.
 
-    It checks pending Payment Links directly with PayU and activates subscriptions
-    only after the server-side transaction list confirms the matching amount.
+    A failed checkout attempt is not proof that the whole payment link is unpaid:
+    a customer may complete a separate UPI/QR attempt afterwards.
     """
     transactions = await list_pending_payu_transactions(batch_size)
     processed = 0
@@ -432,9 +473,14 @@ async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
         if not transaction_id:
             continue
         try:
-            verified, _ = await verify_and_fulfill_payu_status(transaction_id)
+            verified, message = await verify_and_fulfill_payu_status(transaction_id)
             if verified:
                 processed += 1
+            else:
+                logger.info(
+                    "PayU reconciliation still unresolved transaction_id=%s result=%s",
+                    transaction_id, str(message)[:180],
+                )
         except Exception:
             logger.warning(
                 "PayU background status check failed transaction_id=%s",
@@ -446,29 +492,6 @@ async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
             "PayU background polling checked=%s fulfilled=%s",
             len(transactions), processed,
         )
-    return processed
-
-
-async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
-    """Background polling for pending PayU Payment Links when webhooks are unavailable."""
-    transactions = await list_pending_payu_transactions(batch_size)
-    processed = 0
-    for tx in transactions:
-        transaction_id = str(tx.get("transaction_id") or "")
-        if not transaction_id:
-            continue
-        try:
-            verified, _ = await verify_and_fulfill_payu_status(transaction_id)
-            if verified:
-                processed += 1
-        except Exception:
-            logger.warning(
-                "PayU background status check failed transaction_id=%s",
-                transaction_id,
-                exc_info=True,
-            )
-    if transactions:
-        logger.info("PayU background polling checked=%s fulfilled=%s", len(transactions), processed)
     return processed
 
 
