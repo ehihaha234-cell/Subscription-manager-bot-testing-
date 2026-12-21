@@ -90,6 +90,8 @@ async def initialize_defaults():
             "payment_upi_id": "",
             "payment_upi_name": "",
             "payment_qr_file_id": "",
+            "payment_qr_media_type": "",
+            "payment_header": "",
             "branding_enabled": True,
             "branding_text": "",
             "created_at": now,

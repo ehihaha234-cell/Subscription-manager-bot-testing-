@@ -95,17 +95,33 @@ async def get_bot_by_data_owner_id(data_owner_id: int):
 
 
 
+async def get_bot_payment_media(bot_id: int) -> dict:
+    """Return clone-specific manual-payment media, with legacy QR compatibility."""
+    record = await get_bot_by_bot_id(int(bot_id)) or {}
+    file_id = str(record.get("payment_qr_file_id") or "")
+    media_type = str(record.get("payment_qr_media_type") or "photo").lower()
+    if media_type not in {"photo", "video", "image_document", "video_document"}:
+        media_type = "photo"
+    return {"file_id": file_id, "media_type": media_type}
+
+
 async def get_bot_payment_qr(bot_id: int) -> str:
-    """Return the QR file_id stored for one clone bot."""
-    record = await get_bot_by_bot_id(int(bot_id))
-    return str((record or {}).get("payment_qr_file_id") or "")
+    """Backward-compatible accessor for the stored manual-payment media file_id."""
+    return str((await get_bot_payment_media(bot_id)).get("file_id") or "")
 
 
-async def set_bot_payment_qr(bot_id: int, file_id: str) -> bool:
-    """Store the Manual Payment QR file_id for one clone bot only."""
+async def set_bot_payment_qr(bot_id: int, file_id: str, media_type: str = "photo") -> bool:
+    """Store clone-specific manual-payment photo/video media."""
+    media_type = str(media_type or "photo").lower()
+    if media_type not in {"photo", "video", "image_document", "video_document"}:
+        raise ValueError("Manual payment media must be a photo or video")
     result = await seller_bots_collection().update_one(
         {"bot_id": int(bot_id)},
-        {"$set": {"payment_qr_file_id": str(file_id or ""), "updated_at": datetime.now(timezone.utc)}},
+        {"$set": {
+            "payment_qr_file_id": str(file_id or ""),
+            "payment_qr_media_type": media_type if file_id else "",
+            "updated_at": datetime.now(timezone.utc),
+        }},
     )
     return bool(result.matched_count)
 
