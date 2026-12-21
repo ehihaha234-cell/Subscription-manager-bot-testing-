@@ -12,6 +12,7 @@ from database.seller_subscriptions import save_pending_limit_selection
 import io
 import time
 import qrcode
+from utils.manual_payment import compose_manual_payment_text
 
 
 def _business_send_kwargs(query):
@@ -112,12 +113,14 @@ async def handle(self, update, context, q, owner, action):
         # not wait through several sequential MongoDB round-trips.
         gateway_task = asyncio.create_task(get_gateway_config('seller', owner, decrypt=True))
         settings_task = asyncio.create_task(get_seller_settings(owner))
-        qr_task = asyncio.create_task(get_bot_payment_qr(bot_id)) if bot_id else None
-        gateway_cfg, s, qr_file_id = await asyncio.gather(
+        qr_task = asyncio.create_task(get_bot_payment_media(bot_id)) if bot_id else None
+        gateway_cfg, s, qr_media = await asyncio.gather(
             gateway_task,
             settings_task,
-            qr_task if qr_task is not None else asyncio.sleep(0, result=''),
+            qr_task if qr_task is not None else asyncio.sleep(0, result={"file_id": "", "media_type": "photo"}),
         )
+        qr_file_id = str((qr_media or {}).get("file_id") or "")
+        qr_media_type = str((qr_media or {}).get("media_type") or "photo")
         gateways = gateway_cfg.get('gateways') or {}
         razorpay_settings = gateways.get('razorpay') or {}
         if (razorpay_settings.get('enabled') and
@@ -135,6 +138,9 @@ async def handle(self, update, context, q, owner, action):
             asyncio.create_task(_cancel_previous_qr())
         if not qr_file_id:
             qr_file_id = str(s.get('upi_qr_file_id') or '')
+            qr_media_type = str(s.get('upi_qr_media_type') or 'photo')
+        if qr_media_type not in {'photo', 'video', 'image_document', 'video_document'}:
+            qr_media_type = 'photo'
         currency = normalize_currency(s.get('currency')) or 'INR'
         enabled = [g for g in SUPPORTED_GATEWAYS if (gateways.get(g) or {}).get('enabled')]
         if currency != 'INR':
@@ -243,10 +249,19 @@ async def handle(self, update, context, q, owner, action):
                 f"💳 Payment\n\nPlan: {plan['name']}\n{stars_line}"
             )
         if manual_enabled:
-            manual_text = f"Plan: {plan['name']}\nAmount: {format_currency(currency, plan['price'])}\nDuration: {plan['duration_text']}\n\nUPI Name: {s.get('upi_name') or 'Not Set'}\nUPI ID: {s.get('upi_id') or 'Not Set'}\n\nPay the amount and send your payment screenshot here."
+            manual_text = compose_manual_payment_text(
+                header=s.get('manual_payment_header') or '',
+                title='💳 Manual Payment',
+                plan=str(plan['name']),
+                amount=format_currency(currency, plan['price']),
+                duration=str(plan['duration_text']),
+                upi_id=s.get('upi_id') or '',
+                upi_name=s.get('upi_name') or '',
+                footer='Pay the amount and send your payment screenshot here.',
+            )
             # The user can send the screenshot directly in this chat; no upload button is needed.
             context.user_data['waiting_child_screenshot'] = True
-            text = f'{text}\n\n{manual_text}' if text else f'💳 Payment\n\n{manual_text}'
+            text = f'{text}\n\n{manual_text}' if text else manual_text
         if not enabled and currency != 'INR':
             notice = f'⚠️ Automatic checkout is currently unavailable for {currency} in this bot. Use Manual Payment or Telegram Stars.'
             text = f'{text}\n\n{notice}' if text else notice
@@ -260,10 +275,21 @@ async def handle(self, update, context, q, owner, action):
             except TelegramError:
                 pass
             try:
-                payment_page_message = await context.bot.send_photo(
-                    chat_id=q.message.chat_id, photo=qr_file_id, caption=text, reply_markup=kb,
-                    **_business_send_kwargs(q),
-                )
+                if qr_media_type == 'video':
+                    payment_page_message = await context.bot.send_video(
+                        chat_id=q.message.chat_id, video=qr_file_id, caption=text, reply_markup=kb,
+                        **_business_send_kwargs(q),
+                    )
+                elif qr_media_type in {'image_document', 'video_document'}:
+                    payment_page_message = await context.bot.send_document(
+                        chat_id=q.message.chat_id, document=qr_file_id, caption=text, reply_markup=kb,
+                        **_business_send_kwargs(q),
+                    )
+                else:
+                    payment_page_message = await context.bot.send_photo(
+                        chat_id=q.message.chat_id, photo=qr_file_id, caption=text, reply_markup=kb,
+                        **_business_send_kwargs(q),
+                    )
                 if manual_enabled:
                     context.user_data['child_payment_page_chat_id'] = int(payment_page_message.chat_id)
                     context.user_data['child_payment_page_message_id'] = int(payment_page_message.message_id)
