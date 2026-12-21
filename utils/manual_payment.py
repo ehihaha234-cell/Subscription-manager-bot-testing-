@@ -13,8 +13,6 @@ def upi_display_lines(upi_id: str = "", upi_name: str = "", *, id_label: str = "
 def compose_manual_payment_text(*, header: str = "", title: str = "Manual Payment", plan: str = "", amount: str = "", duration: str = "", upi_id: str = "", upi_name: str = "", footer: str = "") -> str:
     parts = []
     header = str(header or "").strip()
-    if header:
-        parts.append(header)
     parts.append(title)
     if plan:
         parts.append(f"Plan: {plan}")
@@ -25,6 +23,8 @@ def compose_manual_payment_text(*, header: str = "", title: str = "Manual Paymen
     upi = upi_display_lines(upi_id, upi_name)
     if upi:
         parts.append(upi)
+    if header:
+        parts.append(header)
     if footer:
         parts.append(footer)
     return "\n\n".join(parts)
