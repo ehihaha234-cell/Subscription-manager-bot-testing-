@@ -350,6 +350,7 @@ async def seller_management_menu(query):
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🔍 Search Seller", callback_data="main_seller_search")],
             [InlineKeyboardButton("📋 Seller List", callback_data="main_seller_list")],
+            [InlineKeyboardButton("💎 Premium Users", callback_data="main_seller_premium")],
             [InlineKeyboardButton("⬅ Owner Dashboard", callback_data="main_owner_dashboard")],
         ]),
     )
@@ -392,6 +393,183 @@ async def list_sellers(query):
     )
 
 
+async def list_premium_sellers(query, page: int = 0):
+    """Show sellers who bought a paid plan after their effective plan became Free.
+
+    The subscription history is the source of truth for manual approvals.
+    Verified gateway/Stars purchase records are also checked so a paid
+    purchase remains discoverable while activation is scheduled or awaiting
+    the seller's plan-change decision.
+    """
+    if not await is_admin(query.from_user.id):
+        await query.edit_message_text("❌ Owner access only.")
+        return
+
+    db = get_database()
+    candidates = {}
+
+    history_filter = {
+        "action": "plan_assigned",
+        "previous_plan": {"$regex": "^free$", "$options": "i"},
+        "new_plan": {"$nin": [None, "", "free", "Free"]},
+        "$or": [
+            {"$and": [
+                {"source": "payment"},
+                {"amount": {"$gt": 0}},
+            ]},
+            {"source": {"$regex": "^(gateway:|telegram_stars:)", "$options": "i"}},
+        ],
+    }
+    history_rows = await db["seller_plan_history"].aggregate([
+        {"$match": history_filter},
+        {"$sort": {"created_at": -1, "_id": -1}},
+        {"$group": {"_id": "$owner_id", "purchase": {"$first": "$$ROOT"}}},
+    ]).to_list(length=None)
+
+    for grouped in history_rows:
+        row = grouped.get("purchase") or {}
+        try:
+            owner_id = int(row.get("owner_id"))
+        except (TypeError, ValueError):
+            continue
+        stamp = row.get("created_at")
+        if not isinstance(stamp, datetime):
+            continue
+        stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+        candidates.setdefault(owner_id, {
+            "owner_id": owner_id,
+            "created_at": stamp,
+            "plan_name": str(row.get("new_plan") or "Paid Plan"),
+            "source": str(row.get("source") or "Payment"),
+        })
+
+    # Verified gateway/Stars records retain their original previous-plan
+    # state, allowing us to include paid purchases that are scheduled or
+    # awaiting a plan-change choice but have not written plan_assigned yet.
+    verified_filter = {
+        "source": {"$regex": "^(gateway:|telegram_stars:)", "$options": "i"},
+        "status": {"$in": ["activated", "scheduled", "decision_required"]},
+        "$or": [
+            {"current_plan_id": {"$regex": "^free$", "$options": "i"}},
+            {"$expr": {"$and": [
+                {"$ne": [{"$ifNull": ["$current_expiry", None]}, None]},
+                {"$lte": ["$current_expiry", "$created_at"]},
+            ]}},
+        ],
+    }
+    verified_rows = await db["seller_plan_payments"].aggregate([
+        {"$match": verified_filter},
+        {"$sort": {"created_at": -1, "_id": -1}},
+        {"$group": {"_id": "$owner_id", "purchase": {"$first": "$$ROOT"}}},
+    ]).to_list(length=None)
+
+    for grouped in verified_rows:
+        row = grouped.get("purchase") or {}
+        try:
+            owner_id = int(row.get("owner_id"))
+        except (TypeError, ValueError):
+            continue
+        stamp = row.get("created_at")
+        if not isinstance(stamp, datetime):
+            continue
+        stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+        current = candidates.get(owner_id)
+        if current is None or stamp > current["created_at"]:
+            candidates[owner_id] = {
+                "owner_id": owner_id,
+                "created_at": stamp,
+                "plan_name": str(row.get("plan_name") or row.get("plan_id") or "Paid Plan"),
+                "source": str(row.get("source") or "Payment"),
+            }
+
+    premium_rows = sorted(
+        candidates.values(),
+        key=lambda item: (item["created_at"], item["owner_id"]),
+        reverse=True,
+    )
+    total = len(premium_rows)
+    page_size = 10
+    last_page = max(0, (total - 1) // page_size)
+    try:
+        page = max(0, min(int(page), last_page))
+    except (TypeError, ValueError):
+        page = 0
+    start = page * page_size
+    page_rows = premium_rows[start:start + page_size]
+
+    owner_ids = [item["owner_id"] for item in page_rows]
+    seller_docs = await db["sellers"].find(
+        {"owner_id": {"$in": owner_ids}}
+    ).to_list(length=page_size) if owner_ids else []
+    user_docs = await db["users"].find(
+        {"user_id": {"$in": owner_ids}}
+    ).to_list(length=page_size) if owner_ids else []
+    seller_by_id = {}
+    for item in seller_docs:
+        try:
+            seller_by_id[int(item.get("owner_id"))] = item
+        except (TypeError, ValueError):
+            continue
+    user_by_id = {}
+    for item in user_docs:
+        try:
+            user_by_id[int(item.get("user_id"))] = item
+        except (TypeError, ValueError):
+            continue
+
+    lines = [
+        "💎 Premium Users",
+        "",
+        f"Total Premium Users: {total}",
+        "Recently added paid subscribers first.",
+        "",
+    ]
+    keyboard = []
+    ist = ZoneInfo("Asia/Kolkata")
+
+    for index, item in enumerate(page_rows, start=start + 1):
+        owner_id = item["owner_id"]
+        seller = seller_by_id.get(owner_id, {})
+        profile = user_by_id.get(owner_id, {})
+        name = (
+            seller.get("first_name")
+            or profile.get("first_name")
+            or seller.get("name")
+            or profile.get("name")
+            or seller.get("username")
+            or profile.get("username")
+            or str(owner_id)
+        )
+        username = str(seller.get("username") or profile.get("username") or "").strip().lstrip("@")
+        stamp = item["created_at"]
+        date_text = stamp.astimezone(ist).strftime("%d %b %Y, %I:%M %p IST")
+        lines.append(
+            f"{index}. {name}\n"
+            f"   Plan: {item['plan_name']} | Added: {date_text}\n"
+            f"   Seller ID: {owner_id}"
+            + (f" | @{username}" if username else "")
+        )
+        keyboard.append([InlineKeyboardButton(
+            f"💎 {index}. {str(name)[:32]}",
+            callback_data=f"main_seller_premium_view_{owner_id}_{page}",
+        )])
+
+    if not page_rows:
+        lines.append("No premium users found yet.\n\nA seller appears here after a paid plan is purchased and assigned after the effective Free plan ends.")
+
+    navigation = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton("⬅ Previous", callback_data=f"main_seller_premium_page_{page - 1}"))
+    navigation.append(InlineKeyboardButton(f"Page {page + 1}/{last_page + 1}", callback_data=f"main_seller_premium_page_{page}"))
+    if page < last_page:
+        navigation.append(InlineKeyboardButton("Next ➡", callback_data=f"main_seller_premium_page_{page + 1}"))
+    if total > 0:
+        keyboard.append(navigation)
+    keyboard.append([InlineKeyboardButton("⬅ Seller Management", callback_data="main_owner_sellers")])
+
+    await query.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(keyboard))
+
+
 async def _owner_access_link_for_channel(bot_record: dict, channel: dict) -> str:
     """Return a reusable invite link with no expiry/member limit for platform-owner access."""
     saved = str(channel.get("owner_access_invite_link") or "").strip()
@@ -431,7 +609,7 @@ async def _owner_access_link_for_channel(bot_record: dict, channel: dict) -> str
                 pass
 
 
-async def _seller_owner_details(owner_id: int, selected_bot_id: int | None = None):
+async def _seller_owner_details(owner_id: int, selected_bot_id: int | None = None, back_callback: str = "main_owner_sellers"):
     seller = await get_seller(owner_id)
     if not seller:
         # Seller Search intentionally includes every Main Bot user.  Such a
@@ -650,15 +828,16 @@ async def _seller_owner_details(owner_id: int, selected_bot_id: int | None = Non
             label = f"▶ Resume ({bot_name})"
             callback = f"main_seller_resumebot_{owner_id}_{bot_id}"
         keyboard.append([InlineKeyboardButton(label[:64], callback_data=callback)])
-    keyboard.append([InlineKeyboardButton("⬅ Back to Sellers", callback_data="main_owner_sellers")])
+    back_label = "⬅ Premium Users" if back_callback.startswith("main_seller_premium_page_") or back_callback == "main_seller_premium" else "⬅ Back to Sellers"
+    keyboard.append([InlineKeyboardButton(back_label, callback_data=back_callback)])
     return text, InlineKeyboardMarkup(keyboard)
 
 
-async def seller_owner_view(query, owner_id: int, selected_bot_id: int | None = None):
-    text, keyboard = await _seller_owner_details(owner_id, selected_bot_id)
+async def seller_owner_view(query, owner_id: int, selected_bot_id: int | None = None, back_callback: str = "main_owner_sellers"):
+    text, keyboard = await _seller_owner_details(owner_id, selected_bot_id, back_callback)
     if text is None:
         await query.edit_message_text("❌ Seller not found.", reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("⬅ Sellers", callback_data="main_owner_sellers")]
+            [InlineKeyboardButton("⬅ Sellers", callback_data=back_callback)]
         ]))
         return
     try:
@@ -1550,6 +1729,41 @@ async def main_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text("❌ Owner access only.")
             return
         await list_sellers(query)
+        return
+
+    if action == "main_seller_premium":
+        if not await is_admin(user_id):
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        await list_premium_sellers(query, 0)
+        return
+
+    if action.startswith("main_seller_premium_page_"):
+        if not await is_admin(user_id):
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        page_text = action.replace("main_seller_premium_page_", "", 1)
+        if not page_text.isdigit():
+            await query.answer("Invalid page.", show_alert=True)
+            return
+        await list_premium_sellers(query, int(page_text))
+        return
+
+    if action.startswith("main_seller_premium_view_"):
+        if not await is_admin(user_id):
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        raw = action.replace("main_seller_premium_view_", "", 1)
+        try:
+            seller_text, page_text = raw.rsplit("_", 1)
+            seller_id = int(seller_text)
+            page = max(0, int(page_text))
+        except (TypeError, ValueError):
+            await query.answer("Invalid seller selection.", show_alert=True)
+            return
+        await seller_owner_view(
+            query, seller_id, back_callback=f"main_seller_premium_page_{page}"
+        )
         return
 
     if action == "main_seller_search":
