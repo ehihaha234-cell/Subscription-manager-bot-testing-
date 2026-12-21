@@ -10,6 +10,7 @@ from database.sellers import get_seller, sellers_collection
 from database.platform_features import reserve_payment_fingerprint, release_payment_fingerprint, audit
 from handlers.official_links import build_official_links_keyboard
 from utils.branding import default_branding_text, append_branding
+from utils.manual_payment import compose_manual_payment_text
 logger = logging.getLogger(__name__)
 
 from database.payment_gateways import get_gateway_config, set_gateway_preferences
@@ -88,46 +89,122 @@ async def _show_owner_payment_settings(q, cfg):
         [InlineKeyboardButton("💵 Manual Payment", callback_data="sub_mgmt_manual_payment")],
         [InlineKeyboardButton("⬅ Back", callback_data="sub_mgmt_home")],
     ])
-    if q.message and not q.message.text:
+    if q.message:
+        bot = q.message.get_bot()
         try:
             await q.message.delete()
         except Exception:
             pass
-        await q.message.chat.send_message(text, reply_markup=markup)
-    else:
-        await q.edit_message_text(text, reply_markup=markup)
+        await bot.send_message(chat_id=int(q.message.chat_id), text=text, reply_markup=markup)
 
 
-async def _show_owner_manual_payment(q, cfg):
-    gateway_cfg = await get_gateway_config("owner", 0, decrypt=True)
-    manual_enabled = bool(gateway_cfg.get("manual_enabled", True))
-    qr_added = bool(cfg.get("payment_qr_file_id"))
-    text = (
-        "💵 Manual Payment\n\n"
-        f"UPI ID: {cfg.get('payment_upi_id') or 'Not added'}\n"
-        f"UPI Name: {cfg.get('payment_upi_name') or 'Not added'}\n"
-        f"QR Code: {'Added ✅' if qr_added else 'Not added ❌'}"
-    )
-    markup = kb([
+def _owner_manual_payment_keyboard(manual_enabled: bool, cfg: dict):
+    has_qr = bool(cfg.get("payment_qr_file_id"))
+    has_upi_id = bool(str(cfg.get("payment_upi_id") or "").strip())
+    has_upi_name = bool(str(cfg.get("payment_upi_name") or "").strip())
+    has_header = bool(str(cfg.get("payment_header") or "").strip())
+    return kb([
         [InlineKeyboardButton(
             f"{'✅' if manual_enabled else '❌'} {'Disable' if manual_enabled else 'Enable'} Manual Payment",
             callback_data="sub_mgmt_manual_toggle",
         )],
-        [InlineKeyboardButton("🏦 Set UPI ID", callback_data="sub_mgmt_payment_upi_id")],
-        [InlineKeyboardButton("👤 Set UPI Name", callback_data="sub_mgmt_payment_upi_name")],
-        [InlineKeyboardButton("🖼 Upload / Change QR", callback_data="sub_mgmt_payment_qr")],
-        [InlineKeyboardButton("🗑 Remove QR", callback_data="sub_mgmt_payment_qr_remove")],
-        [InlineKeyboardButton("👀 Preview Payment Details", callback_data="sub_mgmt_payment_preview")],
+        [InlineKeyboardButton(f"🖼 Upload / Change QR / Video{' ✅' if has_qr else ''}", callback_data="sub_mgmt_payment_qr"),
+         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_qr_remove")],
+        [InlineKeyboardButton(f"🏦 Set UPI ID{' ✅' if has_upi_id else ''}", callback_data="sub_mgmt_payment_upi_id"),
+         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_upi_id_remove")],
+        [InlineKeyboardButton(f"👤 Set UPI Name{' ✅' if has_upi_name else ''}", callback_data="sub_mgmt_payment_upi_name"),
+         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_upi_name_remove")],
+        [InlineKeyboardButton(f"📝 Custom Header{' ✅' if has_header else ''}", callback_data="sub_mgmt_payment_header"),
+         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_header_remove")],
         [InlineKeyboardButton("⬅ Back", callback_data="sub_mgmt_payment")],
     ])
-    if q.message and not q.message.text:
+
+
+async def _show_owner_manual_payment(q, cfg, *, delete_message_id=None):
+    gateway_cfg = await get_gateway_config("owner", 0, decrypt=True)
+    manual_enabled = bool(gateway_cfg.get("manual_enabled", True))
+    text = compose_manual_payment_text(
+        header=cfg.get("payment_header") or "",
+        title="💳 Live Seller Plan Payment Preview\n\n🛠 Manual Payment Editor",
+        plan="Selected Seller Plan",
+        amount="Plan Price",
+        upi_id=cfg.get("payment_upi_id") or "",
+        upi_name=cfg.get("payment_upi_name") or "",
+        footer="Sellers will see these details while buying a plan.",
+    )
+    markup = _owner_manual_payment_keyboard(manual_enabled, cfg)
+    target_message_id = delete_message_id or (q.message.message_id if q.message else None)
+    if not q.message:
+        return
+    bot = q.message.get_bot()
+    if target_message_id:
         try:
-            await q.message.delete()
+            await bot.delete_message(chat_id=int(q.message.chat_id), message_id=int(target_message_id))
         except Exception:
             pass
-        await q.message.chat.send_message(text, reply_markup=markup)
-    else:
-        await q.edit_message_text(text, reply_markup=markup)
+    media_id = str(cfg.get("payment_qr_file_id") or "")
+    media_type = str(cfg.get("payment_qr_media_type") or "photo").lower()
+    try:
+        if media_id and media_type == "video":
+            await bot.send_video(chat_id=int(q.message.chat_id), video=media_id, caption=text, reply_markup=markup)
+        elif media_id and media_type in {"image_document", "video_document"}:
+            await bot.send_document(chat_id=int(q.message.chat_id), document=media_id, caption=text, reply_markup=markup)
+        elif media_id:
+            await bot.send_photo(chat_id=int(q.message.chat_id), photo=media_id, caption=text, reply_markup=markup)
+        else:
+            await bot.send_message(chat_id=int(q.message.chat_id), text=text, reply_markup=markup)
+    except Exception:
+        logger.exception("Could not render owner manual-payment preview")
+        await bot.send_message(chat_id=int(q.message.chat_id), text=text, reply_markup=markup)
+
+
+async def _owner_manual_payment_prompt(q, context, state, prompt):
+    bot = q.message.get_bot()
+    chat_id = int(q.message.chat_id)
+    try:
+        await q.message.delete()
+    except Exception:
+        pass
+    message = await bot.send_message(
+        chat_id=chat_id,
+        text=prompt,
+        reply_markup=back("sub_mgmt_manual_payment"),
+    )
+    context.user_data.clear()
+    context.user_data["sub_wait"] = state
+    context.user_data["owner_manual_editor_prompt_id"] = int(message.message_id)
+    context.user_data["owner_manual_editor_chat_id"] = int(message.chat_id)
+    return message
+
+
+async def _render_owner_editor_from_message(bot, chat_id: int, cfg: dict, delete_message_id=None):
+    gateway_cfg = await get_gateway_config("owner", 0, decrypt=True)
+    manual_enabled = bool(gateway_cfg.get("manual_enabled", True))
+    text = compose_manual_payment_text(
+        header=cfg.get("payment_header") or "",
+        title="💳 Live Seller Plan Payment Preview\n\n🛠 Manual Payment Editor",
+        plan="Selected Seller Plan",
+        amount="Plan Price",
+        upi_id=cfg.get("payment_upi_id") or "",
+        upi_name=cfg.get("payment_upi_name") or "",
+        footer="Sellers will see these details while buying a plan.",
+    )
+    markup = _owner_manual_payment_keyboard(manual_enabled, cfg)
+    if delete_message_id:
+        try: await bot.delete_message(chat_id=int(chat_id), message_id=int(delete_message_id))
+        except Exception: pass
+    media_id = str(cfg.get("payment_qr_file_id") or "")
+    media_type = str(cfg.get("payment_qr_media_type") or "photo").lower()
+    try:
+        if media_id and media_type == "video":
+            return await bot.send_video(chat_id=int(chat_id), video=media_id, caption=text, reply_markup=markup)
+        if media_id and media_type in {"image_document", "video_document"}:
+            return await bot.send_document(chat_id=int(chat_id), document=media_id, caption=text, reply_markup=markup)
+        if media_id:
+            return await bot.send_photo(chat_id=int(chat_id), photo=media_id, caption=text, reply_markup=markup)
+    except Exception:
+        logger.exception("Could not render owner manual-payment preview")
+    return await bot.send_message(chat_id=int(chat_id), text=text, reply_markup=markup)
 
 
 async def _show_paid_plan_manage(q, cfg):
@@ -168,6 +245,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _show_owner_payment_settings(q,cfg)
         return
     if a=="sub_mgmt_manual_payment":
+        # Returning from a field/media prompt cancels its pending upload state.
+        context.user_data.clear()
         await _show_owner_manual_payment(q, cfg)
         return
     if a=="sub_mgmt_manual_toggle":
@@ -176,31 +255,29 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cfg=await get_config()
         await _show_owner_manual_payment(q, cfg)
         return
-    if a=="sub_mgmt_payment_upi_id":
-        context.user_data.clear(); context.user_data["sub_wait"]="payment_upi_id"
-        await q.edit_message_text("🏦 Send Owner UPI ID", reply_markup=back("sub_mgmt_manual_payment")); return
-    if a=="sub_mgmt_payment_upi_name":
-        context.user_data.clear(); context.user_data["sub_wait"]="payment_upi_name"
-        await q.edit_message_text("👤 Send Owner UPI Name", reply_markup=back("sub_mgmt_manual_payment")); return
-    if a=="sub_mgmt_payment_qr":
-        context.user_data.clear(); context.user_data["sub_wait"]="payment_qr"
-        await q.edit_message_text("🖼 Upload the Owner payment QR image.", reply_markup=back("sub_mgmt_manual_payment")); return
-    if a=="sub_mgmt_payment_qr_remove":
-        await update_config(payment_qr_file_id="")
+    if a in {"sub_mgmt_payment_upi_id", "sub_mgmt_payment_upi_name", "sub_mgmt_payment_header", "sub_mgmt_payment_qr"}:
+        prompts = {
+            "sub_mgmt_payment_upi_id": ("payment_upi_id", "🏦 Send Owner UPI ID."),
+            "sub_mgmt_payment_upi_name": ("payment_upi_name", "👤 Send Owner UPI Name."),
+            "sub_mgmt_payment_header": ("payment_header", "📝 Send the custom payment-page header (maximum 120 characters)."),
+            "sub_mgmt_payment_qr": ("payment_qr", "🖼 Send a QR image or a video. Photo, image document, video or MP4 document are supported."),
+        }
+        state, prompt = prompts[a]
+        await _owner_manual_payment_prompt(q, context, state, prompt)
+        return
+    if a in {"sub_mgmt_payment_qr_remove", "sub_mgmt_payment_upi_id_remove", "sub_mgmt_payment_upi_name_remove", "sub_mgmt_payment_header_remove"}:
+        fields = {
+            "sub_mgmt_payment_qr_remove": {"payment_qr_file_id": "", "payment_qr_media_type": ""},
+            "sub_mgmt_payment_upi_id_remove": {"payment_upi_id": ""},
+            "sub_mgmt_payment_upi_name_remove": {"payment_upi_name": ""},
+            "sub_mgmt_payment_header_remove": {"payment_header": ""},
+        }
+        await update_config(**fields[a])
         cfg=await get_config()
-        await _show_owner_manual_payment(q, cfg); return
+        await _show_owner_manual_payment(q, cfg)
+        return
     if a=="sub_mgmt_payment_preview":
-        preview=(
-            "💳 Seller Plan Payment\n\n"
-            f"👤 UPI Name: {cfg.get('payment_upi_name') or 'Not Set'}\n"
-            f"🏦 UPI ID: {cfg.get('payment_upi_id') or 'Not Set'}\n\n"
-            "Sellers will see these details while buying a plan."
-        )
-        preview_kb=kb([[InlineKeyboardButton("⬅ Back",callback_data="sub_mgmt_manual_payment")]])
-        if cfg.get("payment_qr_file_id"):
-            await q.message.reply_photo(cfg["payment_qr_file_id"],caption=preview,reply_markup=preview_kb)
-        else:
-            await q.edit_message_text(preview+"\n\nQR Code: Not Added",reply_markup=preview_kb)
+        await _show_owner_manual_payment(q, cfg)
         return
     if a=="sub_mgmt_free":
         p=cfg.get("free_plan",{})
@@ -505,12 +582,19 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not mode or not await is_admin(update.effective_user.id): return
     text=(update.effective_message.text or "").strip()
     try:
+        if mode == "payment_qr":
+            await update.effective_message.reply_text("🖼 Please upload a QR image or video file.")
+            return
         if mode=="payment_upi_id":
             if not text: raise ValueError("UPI ID required")
             await update_config(payment_upi_id=text)
         elif mode=="payment_upi_name":
             if not text: raise ValueError("UPI Name required")
             await update_config(payment_upi_name=text)
+        elif mode=="payment_header":
+            if not text: raise ValueError("Header cannot be blank. Use Remove from the editor to clear it.")
+            if len(text) > 120: raise ValueError("Header must be 120 characters or less")
+            await update_config(payment_header=text)
         elif mode=="free":
             raw=[x.strip() for x in text.split("|")]
             if len(raw)!=5: raise ValueError("Need 5 values")
@@ -573,24 +657,48 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
             plan_id=context.user_data["extend_plan_id"]
             await extension_confirmation(update.effective_message,context,seller_id,plan_id,days)
             return
-        context.user_data.clear()
-        if mode in {"payment_upi_id", "payment_upi_name"}:
-            await update.effective_message.reply_text("✅ Saved.", reply_markup=back("sub_mgmt_manual_payment"))
+        if mode in {"payment_upi_id", "payment_upi_name", "payment_header"}:
+            chat_id = int(context.user_data.get("owner_manual_editor_chat_id") or update.effective_message.chat_id)
+            prompt_id = context.user_data.get("owner_manual_editor_prompt_id")
+            context.user_data.clear()
+            cfg = await get_config(force_refresh=True)
+            await _render_owner_editor_from_message(context.bot, chat_id, cfg, prompt_id)
         else:
+            context.user_data.clear()
             await update.effective_message.reply_text("✅ Saved.",reply_markup=main_menu())
     except Exception as e: await update.effective_message.reply_text(f"❌ Invalid format: {e}")
 
 async def seller_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
     if context.user_data.get("sub_wait")=="payment_qr" and await is_admin(update.effective_user.id):
-        photo=update.effective_message.photo[-1]
-        await update_config(payment_qr_file_id=photo.file_id)
+        file_id = ""
+        media_type = ""
+        if msg.photo:
+            file_id = msg.photo[-1].file_id; media_type = "photo"
+        elif msg.video:
+            file_id = msg.video.file_id; media_type = "video"
+        elif msg.document:
+            mime = str(msg.document.mime_type or "").lower()
+            if mime.startswith("image/"):
+                file_id = msg.document.file_id; media_type = "image_document"
+            elif mime.startswith("video/"):
+                file_id = msg.document.file_id; media_type = "video_document"
+        if not file_id:
+            await msg.reply_text("❌ Send a QR image or video file (photo, image document, video or MP4 document).")
+            return
+        await update_config(payment_qr_file_id=file_id, payment_qr_media_type=media_type)
+        chat_id = int(context.user_data.get("owner_manual_editor_chat_id") or msg.chat_id)
+        prompt_id = context.user_data.get("owner_manual_editor_prompt_id")
         context.user_data.clear()
-        await update.effective_message.reply_text(
-            "✅ Owner payment QR saved.",
-            reply_markup=back("sub_mgmt_manual_payment"),
-        )
+        cfg = await get_config(force_refresh=True)
+        await _render_owner_editor_from_message(context.bot, chat_id, cfg, prompt_id)
         return
 
+    # Seller payment proofs remain image-only; the video support above is editor-only.
+    if not msg.photo:
+        if context.user_data.get("seller_payment_plan"):
+            await msg.reply_text("❌ Please upload a payment screenshot as an image.")
+        return
     plan_id=context.user_data.get("seller_payment_plan")
     if not plan_id: return
     photo=update.effective_message.photo[-1]
@@ -650,4 +758,4 @@ async def seller_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception: pass
 
 def handlers():
-    return [CallbackQueryHandler(callback,pattern=r"^(sub_mgmt_|subpay_).*"),MessageHandler(filters.PHOTO,seller_photo),MessageHandler(filters.TEXT & ~filters.COMMAND,receive)]
+    return [CallbackQueryHandler(callback,pattern=r"^(sub_mgmt_|subpay_).*"),MessageHandler(filters.PHOTO | filters.VIDEO | filters.Document.IMAGE | filters.Document.VIDEO,seller_photo),MessageHandler(filters.TEXT & ~filters.COMMAND,receive)]

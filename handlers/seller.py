@@ -62,6 +62,7 @@ from database.users import get_user as get_platform_user
 from database.payment_gateways import SUPPORTED_GATEWAYS, get_gateway_config, create_gateway_transaction
 from services.payment_gateways import create_checkout, GatewayError
 from utils.crypto import encrypt_secret, decrypt_secret
+from utils.manual_payment import compose_manual_payment_text
 
 
 logger = logging.getLogger(__name__)
@@ -1416,7 +1417,7 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = "\n".join(lines)
         # A seller payment screen may be a photo (QR code). Telegram cannot use
         # edit_message_text on photo messages, so replace it with a normal text message.
-        if q.message and (q.message.photo or q.message.document):
+        if q.message and (q.message.photo or q.message.video or q.message.document):
             try:
                 await q.message.delete()
             except TelegramError:
@@ -1503,13 +1504,16 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )])
 
         if manual_enabled:
-            manual_text = (
-                f"Plan: {plan.get('name')}\nAmount: ₹{plan.get('price',0):g}\n"
-                f"UPI Name: {cfg.get('payment_upi_name') or 'Not Set'}\n"
-                f"UPI ID: {cfg.get('payment_upi_id') or 'Not Set'}\n\n"
-                "Pay and upload your payment screenshot."
+            manual_text = compose_manual_payment_text(
+                header=cfg.get("payment_header") or "",
+                title="💳 Manual Payment",
+                plan=str(plan.get("name") or ""),
+                amount=f"₹{float(plan.get('price', 0) or 0):g}",
+                upi_id=cfg.get("payment_upi_id") or "",
+                upi_name=cfg.get("payment_upi_name") or "",
+                footer="Pay and upload your payment screenshot.",
             )
-            text = f"{text}\n\n{manual_text}" if text else f"💳 Payment\n\n{manual_text}"
+            text = f"{text}\n\n{manual_text}" if text else manual_text
             rows.append([InlineKeyboardButton("📤 Upload Payment Screenshot", callback_data=f"seller_manual_{request_type}_{plan_id}")])
 
         if not enabled_gateways and not manual_enabled and stars_enabled and stars_price > 0:
@@ -1537,7 +1541,13 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.message.delete()
             except TelegramError:
                 pass
-            await context.bot.send_photo(q.message.chat_id, cfg["payment_qr_file_id"], caption=text, reply_markup=kb)
+            media_type = str(cfg.get("payment_qr_media_type") or "photo").lower()
+            if media_type == "video":
+                await context.bot.send_video(q.message.chat_id, cfg["payment_qr_file_id"], caption=text, reply_markup=kb)
+            elif media_type in {"image_document", "video_document"}:
+                await context.bot.send_document(q.message.chat_id, cfg["payment_qr_file_id"], caption=text, reply_markup=kb)
+            else:
+                await context.bot.send_photo(q.message.chat_id, cfg["payment_qr_file_id"], caption=text, reply_markup=kb)
         else:
             await q.edit_message_text(text, reply_markup=kb)
         return
