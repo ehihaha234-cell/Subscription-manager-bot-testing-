@@ -584,7 +584,7 @@ class CloneRuntimeAppMixin:
         app.add_handler(MessageHandler(filters.PHOTO | filters.VIDEO | filters.ANIMATION | filters.Document.ALL, self.business_automation_media_handler), group=-4)
         app.add_handler(MessageHandler(filters.PHOTO | filters.VIDEO | filters.ANIMATION | filters.Document.ALL,self.welcome_media_handler),group=-1)
         # Dedicated seller Manual Payment QR handler. Keep it ahead of all generic media/routing handlers.
-        app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, self.seller_qr_upload_handler), group=-130)
+        app.add_handler(MessageHandler(filters.PHOTO | filters.VIDEO | filters.Document.IMAGE | filters.Document.VIDEO, self.seller_qr_upload_handler), group=-130)
         app.add_handler(MessageHandler(filters.PHOTO,self.photo_handler),group=0)
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.business_automation_text_handler), group=-1)
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.support_subscription_text_guard), group=-9)
