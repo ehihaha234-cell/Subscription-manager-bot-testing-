@@ -13,6 +13,9 @@ from utils.branding import default_branding_text, append_branding
 from utils.manual_payment import compose_manual_payment_text
 logger = logging.getLogger(__name__)
 
+# Owner editor preview is a separate message above the persistent editor controls.
+_OWNER_MANUAL_PREVIEW_IDS = {}
+
 from database.payment_gateways import get_gateway_config, set_gateway_preferences
 
 from database.seller_subscriptions import (
@@ -108,14 +111,14 @@ def _owner_manual_payment_keyboard(manual_enabled: bool, cfg: dict):
             f"{'✅' if manual_enabled else '❌'} {'Disable' if manual_enabled else 'Enable'} Manual Payment",
             callback_data="sub_mgmt_manual_toggle",
         )],
-        [InlineKeyboardButton(f"🖼 Upload / Change QR / Video{' ✅' if has_qr else ''}", callback_data="sub_mgmt_payment_qr"),
-         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_qr_remove")],
+        [InlineKeyboardButton(f"🖼 Upload QR / Video{' ✅' if has_qr else ''}", callback_data="sub_mgmt_payment_qr"),
+         InlineKeyboardButton("🗑️", callback_data="sub_mgmt_payment_qr_remove")],
         [InlineKeyboardButton(f"🏦 Set UPI ID{' ✅' if has_upi_id else ''}", callback_data="sub_mgmt_payment_upi_id"),
-         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_upi_id_remove")],
+         InlineKeyboardButton("🗑️", callback_data="sub_mgmt_payment_upi_id_remove")],
         [InlineKeyboardButton(f"👤 Set UPI Name{' ✅' if has_upi_name else ''}", callback_data="sub_mgmt_payment_upi_name"),
-         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_upi_name_remove")],
+         InlineKeyboardButton("🗑️", callback_data="sub_mgmt_payment_upi_name_remove")],
         [InlineKeyboardButton(f"📝 Custom Header{' ✅' if has_header else ''}", callback_data="sub_mgmt_payment_header"),
-         InlineKeyboardButton("🗑 Remove", callback_data="sub_mgmt_payment_header_remove")],
+         InlineKeyboardButton("🗑️", callback_data="sub_mgmt_payment_header_remove")],
         [InlineKeyboardButton("⬅ Back", callback_data="sub_mgmt_payment")],
     ])
 
@@ -123,9 +126,9 @@ def _owner_manual_payment_keyboard(manual_enabled: bool, cfg: dict):
 async def _show_owner_manual_payment(q, cfg, *, delete_message_id=None):
     gateway_cfg = await get_gateway_config("owner", 0, decrypt=True)
     manual_enabled = bool(gateway_cfg.get("manual_enabled", True))
-    text = compose_manual_payment_text(
+    preview_text = compose_manual_payment_text(
         header=cfg.get("payment_header") or "",
-        title="💳 Live Seller Plan Payment Preview\n\n🛠 Manual Payment Editor",
+        title="💳 Manual Payment",
         plan="Selected Seller Plan",
         amount="Plan Price",
         upi_id=cfg.get("payment_upi_id") or "",
@@ -133,29 +136,45 @@ async def _show_owner_manual_payment(q, cfg, *, delete_message_id=None):
         footer="Sellers will see these details while buying a plan.",
     )
     markup = _owner_manual_payment_keyboard(manual_enabled, cfg)
-    target_message_id = delete_message_id or (q.message.message_id if q.message else None)
     if not q.message:
         return
     bot = q.message.get_bot()
-    if target_message_id:
+    chat_id = int(q.message.chat_id)
+    old_preview_id = _OWNER_MANUAL_PREVIEW_IDS.pop(chat_id, None)
+    if old_preview_id:
         try:
-            await bot.delete_message(chat_id=int(q.message.chat_id), message_id=int(target_message_id))
+            await bot.delete_message(chat_id=chat_id, message_id=int(old_preview_id))
         except Exception:
             pass
+    target_message_id = delete_message_id or q.message.message_id
+    if target_message_id:
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=int(target_message_id))
+        except Exception:
+            pass
+
     media_id = str(cfg.get("payment_qr_file_id") or "")
     media_type = str(cfg.get("payment_qr_media_type") or "photo").lower()
+    preview_message = None
     try:
         if media_id and media_type == "video":
-            await bot.send_video(chat_id=int(q.message.chat_id), video=media_id, caption=text, reply_markup=markup)
+            preview_message = await bot.send_video(chat_id=chat_id, video=media_id, caption=preview_text)
         elif media_id and media_type in {"image_document", "video_document"}:
-            await bot.send_document(chat_id=int(q.message.chat_id), document=media_id, caption=text, reply_markup=markup)
+            preview_message = await bot.send_document(chat_id=chat_id, document=media_id, caption=preview_text)
         elif media_id:
-            await bot.send_photo(chat_id=int(q.message.chat_id), photo=media_id, caption=text, reply_markup=markup)
-        else:
-            await bot.send_message(chat_id=int(q.message.chat_id), text=text, reply_markup=markup)
+            preview_message = await bot.send_photo(chat_id=chat_id, photo=media_id, caption=preview_text)
     except Exception:
-        logger.exception("Could not render owner manual-payment preview")
-        await bot.send_message(chat_id=int(q.message.chat_id), text=text, reply_markup=markup)
+        logger.exception("Could not render owner manual-payment preview media")
+    if preview_message is None:
+        preview_message = await bot.send_message(chat_id=chat_id, text=preview_text)
+    _OWNER_MANUAL_PREVIEW_IDS[chat_id] = int(preview_message.message_id)
+
+    # Original editor heading and buttons remain in a distinct message below preview.
+    return await bot.send_message(
+        chat_id=chat_id,
+        text="💵 Manual Payment",
+        reply_markup=markup,
+    )
 
 
 async def _owner_manual_payment_prompt(q, context, state, prompt):
@@ -180,9 +199,9 @@ async def _owner_manual_payment_prompt(q, context, state, prompt):
 async def _render_owner_editor_from_message(bot, chat_id: int, cfg: dict, delete_message_id=None):
     gateway_cfg = await get_gateway_config("owner", 0, decrypt=True)
     manual_enabled = bool(gateway_cfg.get("manual_enabled", True))
-    text = compose_manual_payment_text(
+    preview_text = compose_manual_payment_text(
         header=cfg.get("payment_header") or "",
-        title="💳 Live Seller Plan Payment Preview\n\n🛠 Manual Payment Editor",
+        title="💳 Manual Payment",
         plan="Selected Seller Plan",
         amount="Plan Price",
         upi_id=cfg.get("payment_upi_id") or "",
@@ -190,21 +209,37 @@ async def _render_owner_editor_from_message(bot, chat_id: int, cfg: dict, delete
         footer="Sellers will see these details while buying a plan.",
     )
     markup = _owner_manual_payment_keyboard(manual_enabled, cfg)
+    old_preview_id = _OWNER_MANUAL_PREVIEW_IDS.pop(int(chat_id), None)
+    if old_preview_id:
+        try:
+            await bot.delete_message(chat_id=int(chat_id), message_id=int(old_preview_id))
+        except Exception:
+            pass
     if delete_message_id:
-        try: await bot.delete_message(chat_id=int(chat_id), message_id=int(delete_message_id))
-        except Exception: pass
+        try:
+            await bot.delete_message(chat_id=int(chat_id), message_id=int(delete_message_id))
+        except Exception:
+            pass
     media_id = str(cfg.get("payment_qr_file_id") or "")
     media_type = str(cfg.get("payment_qr_media_type") or "photo").lower()
+    preview_message = None
     try:
         if media_id and media_type == "video":
-            return await bot.send_video(chat_id=int(chat_id), video=media_id, caption=text, reply_markup=markup)
-        if media_id and media_type in {"image_document", "video_document"}:
-            return await bot.send_document(chat_id=int(chat_id), document=media_id, caption=text, reply_markup=markup)
-        if media_id:
-            return await bot.send_photo(chat_id=int(chat_id), photo=media_id, caption=text, reply_markup=markup)
+            preview_message = await bot.send_video(chat_id=int(chat_id), video=media_id, caption=preview_text)
+        elif media_id and media_type in {"image_document", "video_document"}:
+            preview_message = await bot.send_document(chat_id=int(chat_id), document=media_id, caption=preview_text)
+        elif media_id:
+            preview_message = await bot.send_photo(chat_id=int(chat_id), photo=media_id, caption=preview_text)
     except Exception:
-        logger.exception("Could not render owner manual-payment preview")
-    return await bot.send_message(chat_id=int(chat_id), text=text, reply_markup=markup)
+        logger.exception("Could not render owner manual-payment preview media")
+    if preview_message is None:
+        preview_message = await bot.send_message(chat_id=int(chat_id), text=preview_text)
+    _OWNER_MANUAL_PREVIEW_IDS[int(chat_id)] = int(preview_message.message_id)
+    return await bot.send_message(
+        chat_id=int(chat_id),
+        text="💵 Manual Payment",
+        reply_markup=markup,
+    )
 
 
 async def _show_paid_plan_manage(q, cfg):
