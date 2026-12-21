@@ -7,6 +7,9 @@ from database.seller_data import get_seller_settings
 from database.payment_gateways import get_gateway_config
 from utils.manual_payment import compose_manual_payment_text
 
+# Tracks the preview message separately from the editor message per clone/chat.
+_PREVIEW_MESSAGE_IDS = {}
+
 
 def manual_payment_keyboard(manual_enabled: bool, settings: dict, media: dict):
     has_media = bool((media or {}).get("file_id"))
@@ -18,14 +21,14 @@ def manual_payment_keyboard(manual_enabled: bool, settings: dict, media: dict):
             f"{'✅' if manual_enabled else '❌'} {'Disable' if manual_enabled else 'Enable'} Manual Payment",
             callback_data="a_manual_toggle",
         )],
-        [InlineKeyboardButton(f"🖼 Upload / Change QR / Video{' ✅' if has_media else ''}", callback_data="a_set_qr"),
-         InlineKeyboardButton("🗑 Remove", callback_data="a_remove_qr")],
+        [InlineKeyboardButton(f"🖼 Upload QR / Video{' ✅' if has_media else ''}", callback_data="a_set_qr"),
+         InlineKeyboardButton("🗑️", callback_data="a_remove_qr")],
         [InlineKeyboardButton(f"🏦 Set UPI ID{' ✅' if has_upi_id else ''}", callback_data="a_set_upi_id"),
-         InlineKeyboardButton("🗑 Remove", callback_data="a_remove_upi_id")],
+         InlineKeyboardButton("🗑️", callback_data="a_remove_upi_id")],
         [InlineKeyboardButton(f"👤 Set UPI Name{' ✅' if has_upi_name else ''}", callback_data="a_set_upi_name"),
-         InlineKeyboardButton("🗑 Remove", callback_data="a_remove_upi_name")],
+         InlineKeyboardButton("🗑️", callback_data="a_remove_upi_name")],
         [InlineKeyboardButton(f"📝 Custom Header{' ✅' if has_header else ''}", callback_data="a_set_payment_header"),
-         InlineKeyboardButton("🗑 Remove", callback_data="a_remove_payment_header")],
+         InlineKeyboardButton("🗑️", callback_data="a_remove_payment_header")],
         [InlineKeyboardButton("⬅ Back", callback_data="a_payment")],
     ])
 
@@ -42,9 +45,9 @@ async def render_clone_manual_payment_editor(bot, chat_id: int, owner_id: int, b
         media["media_type"] = "photo"
     gateway_cfg = await get_gateway_config("seller", int(owner_id), decrypt=True)
     manual_enabled = bool(gateway_cfg.get("manual_enabled", True))
-    text = compose_manual_payment_text(
+    preview_text = compose_manual_payment_text(
         header=settings.get("manual_payment_header") or "",
-        title="💳 Live Manual Payment Page Preview\n\n🛠 Manual Payment Editor",
+        title="💳 Manual Payment",
         plan="Selected Plan",
         amount="Plan Price",
         duration="Plan Duration",
@@ -53,23 +56,41 @@ async def render_clone_manual_payment_editor(bot, chat_id: int, owner_id: int, b
         footer="Pay the amount and send your payment screenshot here.",
     )
     markup = manual_payment_keyboard(manual_enabled, settings, media)
+    key = (int(bot_id or 0), int(chat_id))
+    old_preview_id = _PREVIEW_MESSAGE_IDS.pop(key, None)
+    if old_preview_id:
+        try:
+            await bot.delete_message(chat_id=int(chat_id), message_id=int(old_preview_id))
+        except TelegramError:
+            pass
     if delete_message_id:
         try:
             await bot.delete_message(chat_id=int(chat_id), message_id=int(delete_message_id))
         except TelegramError:
             pass
+
     file_id = str(media.get("file_id") or "")
+    preview_message = None
     try:
         if file_id and media.get("media_type") == "video":
-            return await bot.send_video(chat_id=int(chat_id), video=file_id, caption=text, reply_markup=markup)
-        if file_id and media.get("media_type") in {"image_document", "video_document"}:
-            return await bot.send_document(chat_id=int(chat_id), document=file_id, caption=text, reply_markup=markup)
-        if file_id:
-            return await bot.send_photo(chat_id=int(chat_id), photo=file_id, caption=text, reply_markup=markup)
+            preview_message = await bot.send_video(chat_id=int(chat_id), video=file_id, caption=preview_text)
+        elif file_id and media.get("media_type") in {"image_document", "video_document"}:
+            preview_message = await bot.send_document(chat_id=int(chat_id), document=file_id, caption=preview_text)
+        elif file_id:
+            preview_message = await bot.send_photo(chat_id=int(chat_id), photo=file_id, caption=preview_text)
     except TelegramError:
         # Keep editor accessible when an old Telegram file_id is no longer valid.
-        pass
-    return await bot.send_message(chat_id=int(chat_id), text=text, reply_markup=markup)
+        preview_message = None
+    if preview_message is None:
+        preview_message = await bot.send_message(chat_id=int(chat_id), text=preview_text)
+    _PREVIEW_MESSAGE_IDS[key] = int(preview_message.message_id)
+
+    # Keep the original editor heading and controls in their own message below preview.
+    return await bot.send_message(
+        chat_id=int(chat_id),
+        text="💵 Manual Payment",
+        reply_markup=markup,
+    )
 
 
 async def send_clone_manual_payment_prompt(bot, q, context, state: str, prompt: str):
