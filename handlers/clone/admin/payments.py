@@ -1,7 +1,6 @@
 """Feature callback handler extracted from the legacy clone callback router."""
 
 from handlers.common.clone_context import *
-from handlers.clone.manual_payment_ui import render_clone_manual_payment_editor, send_clone_manual_payment_prompt
 
 
 async def _clone_qr_file_id(context, owner: int) -> str:
@@ -82,21 +81,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
         pu = gateways.get('payu') or {}
         manual_enabled = bool(gateway_cfg.get('manual_enabled', True))
         stars_enabled = bool(gateway_cfg.get('stars_enabled', False))
-        summary = (
-            f"💳 Payment Settings\n\n"
-            f"{('✅' if rz.get('enabled') else '❌')} Razorpay: {('Enabled' if rz.get('enabled') else 'Disabled')} | Credentials: {('Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added')}\n"
-            f"{('✅' if cf.get('enabled') else '❌')} Cashfree: {('Enabled' if cf.get('enabled') else 'Disabled')} | Credentials: {('Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added')}\n"
-            f"{('✅' if manual_enabled else '❌')} Manual Payment: {('Enabled' if manual_enabled else 'Disabled')}\n"
-            f"{('✅' if stars_enabled else '❌')} Telegram Stars: {('Enabled' if stars_enabled else 'Disabled')}\n\n"
-            f"UPI ID: {settings.get('upi_id') or 'Not added'}\n"
-            f"UPI Name: {settings.get('upi_name') or 'Not added'}\n"
-            f"QR / Video: {('Added ✅' if qr_file_id else 'Not added') }"
-        )
-        try:
-            await q.message.delete()
-        except TelegramError:
-            pass
-        await context.bot.send_message(q.message.chat_id, summary, reply_markup=self.payment_menu())
+        await q.edit_message_text(f"💳 Payment Settings\n\n{('✅' if rz.get('enabled') else '❌')} Razorpay: {('Enabled' if rz.get('enabled') else 'Disabled')} | Credentials: {('Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added')}\n{('✅' if cf.get('enabled') else '❌')} Cashfree: {('Enabled' if cf.get('enabled') else 'Disabled')} | Credentials: {('Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added')}\n{('✅' if pu.get('enabled') else '❌')} PayU: {'Enabled' if pu.get('enabled') else 'Disabled'} | Credentials: {'Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added'}\n{('✅' if manual_enabled else '❌')} Manual Payment: {('Enabled' if manual_enabled else 'Disabled')}\n{('✅' if stars_enabled else '❌')} Telegram Stars: {('Enabled' if stars_enabled else 'Disabled')}\n\nUPI ID: {settings.get('upi_id') or 'Not added'}\nUPI Name: {settings.get('upi_name') or 'Not added'}\nQR Code: {('Added ✅' if qr_file_id else 'Not added ❌')}", reply_markup=self.payment_menu())
         return True
     if a == 'a_stars_toggle':
         gateway_cfg = await get_gateway_config('seller', owner, decrypt=True)
@@ -127,69 +112,46 @@ async def handle(self, update, context, q, owner, staff, a, role):
         )
         return True
     if a == 'a_manual_payment':
-        # Back from an input/upload prompt cancels any pending editor state.
-        context.user_data.clear()
-        bot_id = int(context.application.bot_data.get("seller_bot_id") or 0)
-        await render_clone_manual_payment_editor(
-            context.bot, q.message.chat_id, owner, bot_id,
-            delete_message_id=q.message.message_id,
-        )
+        settings = await get_seller_settings(owner)
+        qr_file_id = await _clone_qr_file_id(context, owner)
+        gateway_cfg = await get_gateway_config('seller', owner, decrypt=True)
+        manual_enabled = bool(gateway_cfg.get('manual_enabled', True))
+        await q.edit_message_text(f"💵 Manual Payment\n\nUPI ID: {settings.get('upi_id') or 'Not added'}\nUPI Name: {settings.get('upi_name') or 'Not added'}\nQR Code: {('Added ✅' if qr_file_id else 'Not added ❌')}", reply_markup=self.manual_payment_menu(manual_enabled))
         return True
     if a == 'a_manual_toggle':
         gateway_cfg = await get_gateway_config('seller', owner, decrypt=True)
         await set_gateway_preferences('seller', owner, manual_enabled=not gateway_cfg.get('manual_enabled', True))
-        bot_id = int(context.application.bot_data.get("seller_bot_id") or 0)
-        await render_clone_manual_payment_editor(
-            context.bot, q.message.chat_id, owner, bot_id,
-            delete_message_id=q.message.message_id,
-        )
+        settings = await get_seller_settings(owner)
+        qr_file_id = await _clone_qr_file_id(context, owner)
+        gateway_cfg = await get_gateway_config('seller', owner, decrypt=True)
+        manual_enabled = bool(gateway_cfg.get('manual_enabled', True))
+        await q.edit_message_text(f"💵 Manual Payment\n\nUPI ID: {settings.get('upi_id') or 'Not added'}\nUPI Name: {settings.get('upi_name') or 'Not added'}\nQR Code: {('Added ✅' if qr_file_id else 'Not added ❌')}", reply_markup=self.manual_payment_menu(manual_enabled))
         return True
     if a == 'a_remove_qr':
         bot_id = int(context.application.bot_data.get("seller_bot_id") or 0)
         clone_record = await get_bot_by_bot_id(bot_id) if bot_id else None
         if bot_id:
-            await set_bot_payment_qr(bot_id, "", "photo")
-        # Only the first clone uses the historical seller-settings QR mirror.
+            await set_bot_payment_qr(bot_id, "")
+        # Do not clear another clone's legacy QR. Only the original clone whose
+        # database scope is the seller account owns the old shared setting.
         if clone_record and int(clone_record.get('data_owner_id') or 0) == int(owner):
             await set_seller_setting(owner, 'upi_qr_file_id', '')
-            await set_seller_setting(owner, 'upi_qr_media_type', '')
-        await render_clone_manual_payment_editor(
-            context.bot, q.message.chat_id, owner, bot_id,
-            delete_message_id=q.message.message_id,
-        )
-        return True
-    if a in {'a_remove_upi_id', 'a_remove_upi_name', 'a_remove_payment_header'}:
-        field = {
-            'a_remove_upi_id': 'upi_id',
-            'a_remove_upi_name': 'upi_name',
-            'a_remove_payment_header': 'manual_payment_header',
-        }[a]
-        await set_seller_setting(owner, field, '')
-        bot_id = int(context.application.bot_data.get("seller_bot_id") or 0)
-        await render_clone_manual_payment_editor(
-            context.bot, q.message.chat_id, owner, bot_id,
-            delete_message_id=q.message.message_id,
-        )
-        return True
-    if a in {'a_set_upi_id', 'a_set_upi_name', 'a_set_payment_header', 'a_set_qr'}:
-        if a == 'a_set_upi_id':
-            state_key, prompt = 'wait_upi_id', '🏦 Send the UPI ID.'
-        elif a == 'a_set_upi_name':
-            state_key, prompt = 'wait_upi_name', '👤 Send the UPI account name.'
-        elif a == 'a_set_payment_header':
-            state_key, prompt = 'wait_payment_header', '📝 Send the custom payment-page header (maximum 120 characters).'
-        else:
-            state_key, prompt = 'wait_qr', '🖼 Send a QR image or a video. Photo, image document, video or MP4 document are supported.'
-        await send_clone_manual_payment_prompt(context.bot, q, context, state_key, prompt)
+        settings = await get_seller_settings(owner)
+        gateway_cfg = await get_gateway_config('seller', owner, decrypt=True)
+        manual_enabled = bool(gateway_cfg.get('manual_enabled', True))
+        await q.edit_message_text(f"💵 Manual Payment\n\nUPI ID: {settings.get('upi_id') or 'Not added'}\nUPI Name: {settings.get('upi_name') or 'Not added'}\nQR Code: Not added ❌", reply_markup=self.manual_payment_menu(manual_enabled))
         return True
     if a == 'a_payment_preview':
-        bot_id = int(context.application.bot_data.get("seller_bot_id") or 0)
-        await render_clone_manual_payment_editor(
-            context.bot, q.message.chat_id, owner, bot_id,
-            delete_message_id=q.message.message_id,
-        )
+        settings = await get_seller_settings(owner)
+        qr_file_id = await _clone_qr_file_id(context, owner)
+        preview = f"💳 Payment Details\n\nUPI ID: {settings.get('upi_id') or 'Not Set'}\nUPI Name: {settings.get('upi_name') or 'Not Set'}\nQR Code: {('Added' if qr_file_id else 'Not Added')}"
+        preview_kb = self.back('a_manual_payment')
+        if qr_file_id:
+            await q.message.reply_photo(qr_file_id, caption=preview, reply_markup=preview_kb)
+        else:
+            await q.edit_message_text(preview, reply_markup=preview_kb)
         return True
-    state = {'a_set_bot_name': ('wait_bot_name', 'Send Bot Name', 'a_settings'), 'a_set_support': ('wait_support', 'Send Support Username', 'a_settings'), 'a_set_currency': ('wait_currency', 'Send Currency', 'a_settings'), 'a_set_timezone': ('wait_timezone', '__TIMEZONE_PICKER__', 'a_settings'), 'a_set_reminder': ('wait_reminder', 'Send Reminder Days', 'a_settings'), 'a_set_referral_days': ('wait_referral_days', 'Send free reward days per successful referral', 'a_settings')}
+    state = {'a_set_upi_id': ('wait_upi_id', 'Send UPI ID', 'a_manual_payment'), 'a_set_upi_name': ('wait_upi_name', 'Send UPI Name', 'a_manual_payment'), 'a_set_bot_name': ('wait_bot_name', 'Send Bot Name', 'a_settings'), 'a_set_support': ('wait_support', 'Send Support Username', 'a_settings'), 'a_set_currency': ('wait_currency', 'Send Currency', 'a_settings'), 'a_set_timezone': ('wait_timezone', '__TIMEZONE_PICKER__', 'a_settings'), 'a_set_reminder': ('wait_reminder', 'Send Reminder Days', 'a_settings'), 'a_set_referral_days': ('wait_referral_days', 'Send free reward days per successful referral', 'a_settings')}
     if a in state:
         key, msg, back = state[a]
         context.user_data.clear()
@@ -199,6 +161,11 @@ async def handle(self, update, context, q, owner, staff, a, role):
         else:
             context.user_data[key] = True
             await q.edit_message_text(msg, reply_markup=self.back(back))
+        return True
+    if a == 'a_set_qr':
+        context.user_data.clear()
+        context.user_data['wait_qr'] = True
+        await q.edit_message_text('Send QR image', reply_markup=self.back('a_manual_payment'))
         return True
     if a == 'a_settings':
         s = await get_seller_settings(owner)
