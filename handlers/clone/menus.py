@@ -146,18 +146,24 @@ class CloneMenusMixin:
         ])
 
     @staticmethod
-    def manual_payment_menu(manual_enabled: bool):
+    def manual_payment_menu(manual_enabled: bool, settings=None, media=None):
+        # New editors pass current state so configured fields receive a green tick.
+        settings = settings or {}
+        media = media or {}
+        has_media = bool(media.get("file_id"))
+        has_upi_id = bool(str(settings.get("upi_id") or "").strip())
+        has_upi_name = bool(str(settings.get("upi_name") or "").strip())
+        has_header = bool(str(settings.get("manual_payment_header") or "").strip())
         return InlineKeyboardMarkup([
             [InlineKeyboardButton(
                 f"{'✅' if manual_enabled else '❌'} {'Disable' if manual_enabled else 'Enable'} Manual Payment",
                 callback_data="a_manual_toggle",
             )],
-            [InlineKeyboardButton("🏦 Set UPI ID",callback_data="a_set_upi_id")],
-            [InlineKeyboardButton("👤 Set UPI Name",callback_data="a_set_upi_name")],
-            [InlineKeyboardButton("🖼 Upload / Change QR",callback_data="a_set_qr")],
-            [InlineKeyboardButton("🗑 Remove QR",callback_data="a_remove_qr")],
-            [InlineKeyboardButton("👀 Preview Payment Details",callback_data="a_payment_preview")],
-            [InlineKeyboardButton("⬅ Back",callback_data="a_payment")],
+            [InlineKeyboardButton(f"🖼 Upload / Change QR / Video{' ✅' if has_media else ''}", callback_data="a_set_qr"), InlineKeyboardButton("🗑 Remove", callback_data="a_remove_qr")],
+            [InlineKeyboardButton(f"🏦 Set UPI ID{' ✅' if has_upi_id else ''}", callback_data="a_set_upi_id"), InlineKeyboardButton("🗑 Remove", callback_data="a_remove_upi_id")],
+            [InlineKeyboardButton(f"👤 Set UPI Name{' ✅' if has_upi_name else ''}", callback_data="a_set_upi_name"), InlineKeyboardButton("🗑 Remove", callback_data="a_remove_upi_name")],
+            [InlineKeyboardButton(f"📝 Custom Header{' ✅' if has_header else ''}", callback_data="a_set_payment_header"), InlineKeyboardButton("🗑 Remove", callback_data="a_remove_payment_header")],
+            [InlineKeyboardButton("⬅ Back", callback_data="a_payment")],
         ])
 
     @staticmethod

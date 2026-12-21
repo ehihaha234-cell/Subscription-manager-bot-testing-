@@ -1,6 +1,7 @@
 """Focused clone-bot feature mixin; behavior preserved from services.bot_manager."""
 
 from handlers.common.clone_context import *
+from handlers.clone.manual_payment_ui import render_clone_manual_payment_editor
 from handlers.clone.admin.live_support import _live_support_parse_buttons
 from uuid import uuid4
 
@@ -298,6 +299,9 @@ class CloneLiveSupportMixin:
         owner=self.owner(context); text=update.effective_message.text.strip()
         staff = await self.staff_record(update, context)
         if staff:
+            if context.user_data.get("wait_qr"):
+                await update.effective_message.reply_text("🖼 Please send the QR image or video file, or use Back to cancel.")
+                return
             if context.user_data.get("wait_pg_webhook_secret"):
                 try:
                     if not text:
@@ -454,12 +458,28 @@ class CloneLiveSupportMixin:
                     context.user_data.clear(); await update.effective_message.reply_text("✅ Channel/group added",reply_markup=self.channels_menu())
                 except Exception: await update.effective_message.reply_text("❌ Use: -1001234567890 | Group Name")
                 return
-            if context.user_data.get("wait_upi_id") or context.user_data.get("wait_upi_name"):
-                key="upi_id" if context.user_data.get("wait_upi_id") else "upi_name"
-                await set_seller_setting(owner,key,text)
+            if (context.user_data.get("wait_upi_id") or context.user_data.get("wait_upi_name")
+                    or context.user_data.get("wait_payment_header")):
+                if context.user_data.get("wait_upi_id"):
+                    key = "upi_id"
+                elif context.user_data.get("wait_upi_name"):
+                    key = "upi_name"
+                else:
+                    key = "manual_payment_header"
+                    if len(text) > 120:
+                        await update.effective_message.reply_text("❌ Header must be 120 characters or less. Please send it again.")
+                        return
+                if not text:
+                    await update.effective_message.reply_text("❌ Value cannot be blank. Use Remove from the editor to clear it.")
+                    return
+                await set_seller_setting(owner, key, text)
+                chat_id = int(context.user_data.get("manual_editor_chat_id") or update.effective_message.chat_id)
+                prompt_id = context.user_data.get("manual_editor_prompt_id")
+                bot_id = int(context.application.bot_data.get("seller_bot_id") or 0)
                 context.user_data.clear()
-                gateway_cfg=await get_gateway_config("seller",owner,decrypt=True)
-                await update.effective_message.reply_text("✅ Updated",reply_markup=self.manual_payment_menu(bool(gateway_cfg.get("manual_enabled",True))))
+                await render_clone_manual_payment_editor(
+                    context.bot, chat_id, owner, bot_id, delete_message_id=prompt_id,
+                )
                 return
             if context.user_data.get("wait_currency"):
                 code = normalize_currency(text)

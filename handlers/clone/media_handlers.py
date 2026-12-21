@@ -43,35 +43,36 @@ class CloneMediaHandlersMixin:
         raise ApplicationHandlerStop
 
     async def seller_qr_upload_handler(self, update:Update, context:ContextTypes.DEFAULT_TYPE):
-        """Handle seller Manual Payment QR uploads in a dedicated high-priority handler.
-
-        This state is intentionally isolated from the normal media/business/live-support
-        handlers so a QR upload cannot be consumed by another editor or router first.
-        Both Telegram photo messages and image documents are accepted.
-        """
+        """Handle clone-specific manual-payment QR photos and videos."""
         if not context.user_data.get("wait_qr"):
             return
 
         owner = self.owner(context)
         user = update.effective_user
-        if not user:
-            return
-
-        # Payment settings belong to the clone owner/seller. Keep the original
-        # owner-only behavior rather than allowing ordinary clone users to write it.
-        if int(user.id) != int(self.seller_account(context)):
+        if not user or int(user.id) != int(self.seller_account(context)):
             return
 
         msg = update.effective_message
         file_id = ""
+        media_type = ""
         if msg and msg.photo:
             file_id = msg.photo[-1].file_id
-        elif msg and msg.document and str(msg.document.mime_type or "").lower().startswith("image/"):
-            file_id = msg.document.file_id
+            media_type = "photo"
+        elif msg and msg.video:
+            file_id = msg.video.file_id
+            media_type = "video"
+        elif msg and msg.document:
+            mime = str(msg.document.mime_type or "").lower()
+            if mime.startswith("image/"):
+                file_id = msg.document.file_id
+                media_type = "image_document"
+            elif mime.startswith("video/"):
+                file_id = msg.document.file_id
+                media_type = "video_document"
 
         if not file_id:
             if msg:
-                await msg.reply_text("❌ Send the QR code as a photo or image file.")
+                await msg.reply_text("❌ Send a QR image or video file (photo, image document, video or MP4 document).")
             return
 
         try:
@@ -79,33 +80,30 @@ class CloneMediaHandlersMixin:
             if not bot_id:
                 raise RuntimeError("Clone bot id is missing")
 
-            # QR codes are clone-bot specific. This prevents a newly created
-            # clone from accidentally reading/writing another clone's QR.
-            saved = await set_bot_payment_qr(bot_id, file_id)
+            saved = await set_bot_payment_qr(bot_id, file_id, media_type)
             if not saved:
                 raise RuntimeError(f"Clone bot record not found: {bot_id}")
 
-            # Only the original legacy-scope clone may mirror its QR into the
-            # old seller_settings location. Newer clones must never overwrite
-            # that shared legacy value.
             clone_record = await get_bot_by_bot_id(bot_id)
             if clone_record and int(clone_record.get("data_owner_id") or 0) == int(owner):
                 await set_seller_setting(owner, "upi_qr_file_id", file_id)
+                await set_seller_setting(owner, "upi_qr_media_type", media_type)
 
-            # Verify the exact clone record before confirming success.
-            if await get_bot_payment_qr(bot_id) != file_id:
-                raise RuntimeError(f"QR verification failed for bot_id={bot_id}")
+            stored = await get_bot_payment_media(bot_id)
+            if stored.get("file_id") != file_id or stored.get("media_type") != media_type:
+                raise RuntimeError(f"Payment media verification failed for bot_id={bot_id}")
 
-            context.user_data.pop("wait_qr", None)
-            gateway_cfg = await get_gateway_config("seller", owner, decrypt=True)
-            await msg.reply_text(
-                "✅ QR code saved successfully.",
-                reply_markup=self.manual_payment_menu(bool(gateway_cfg.get("manual_enabled", True))),
+            chat_id = int(context.user_data.get("manual_editor_chat_id") or msg.chat_id)
+            prompt_id = context.user_data.get("manual_editor_prompt_id")
+            context.user_data.clear()
+            from handlers.clone.manual_payment_ui import render_clone_manual_payment_editor
+            await render_clone_manual_payment_editor(
+                context.bot, chat_id, owner, bot_id, delete_message_id=prompt_id,
             )
-            logger.info("Seller payment QR saved bot_id=%s owner_id=%s", bot_id, owner)
+            logger.info("Seller payment media saved bot_id=%s owner_id=%s type=%s", bot_id, owner, media_type)
         except Exception:
-            logger.exception("Failed to save seller payment QR owner_id=%s", owner)
-            await msg.reply_text("❌ QR code could not be saved. Please try again.")
+            logger.exception("Failed to save seller payment media owner_id=%s", owner)
+            await msg.reply_text("❌ Payment media could not be saved. Please try again.")
         raise ApplicationHandlerStop
 
     async def photo_handler(self,update:Update,context:ContextTypes.DEFAULT_TYPE):
