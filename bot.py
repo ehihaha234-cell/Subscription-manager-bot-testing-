@@ -56,6 +56,10 @@ from scheduler_jobs.seller_subscriptions import run_seller_subscription_reminder
 from services.bot_manager import bot_manager
 from services.broadcast_service import resume_broadcasts
 from services.business_automation_runtime import business_automation_runtime
+from services.conversation_monitor import (
+    configure_monitor_main_bot, drain_monitor_tasks, handle_owner_topic_reply,
+    initialize_conversation_monitor_indexes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +140,10 @@ async def post_init(application: Application) -> None:
     if not await ping_database(timeout=8):
         raise RuntimeError("MongoDB connected but health ping failed.")
 
+    # Clone monitoring reuses this initialized client instead of creating a new
+    # main-bot HTTP client for every seller message/media item.
+    configure_monitor_main_bot(application.bot)
+
     # These are required for correct owner access and basic application settings.
     critical_initializers: list[tuple[str, Initializer]] = [
         ("admins", initialize_admins),
@@ -156,6 +164,7 @@ async def post_init(application: Application) -> None:
         ("performance indexes", initialize_performance_indexes),
         ("broadcast queue indexes", initialize_broadcast_indexes),
         ("official business indexes", initialize_official_business_indexes),
+        ("owner conversation monitor indexes", initialize_conversation_monitor_indexes),
     ]
 
     for name, initializer in critical_initializers:
@@ -253,6 +262,11 @@ async def post_shutdown(application: Application) -> None:
     logger.info("Application shutdown started.")
 
     try:
+        await drain_monitor_tasks(timeout=8.0)
+    except Exception:
+        logger.exception("Conversation monitor task drain failed.")
+
+    try:
         await shutdown_scheduler()
     except Exception:
         logger.exception("Scheduler shutdown failed.")
@@ -270,6 +284,13 @@ async def post_shutdown(application: Application) -> None:
         raise
     except Exception:
         logger.exception("Clone bot shutdown failed.")
+
+    try:
+        await drain_monitor_tasks(timeout=5.0)
+    except Exception:
+        logger.exception("Final conversation monitor task drain failed.")
+    finally:
+        configure_monitor_main_bot(None)
 
     try:
         await close_database()
@@ -299,6 +320,12 @@ def build_application() -> Application:
 
 def register_handlers(application: Application) -> None:
     """Register handlers in a deterministic priority order."""
+    # Owner replies in the configured forum topic are routed to the matching
+    # seller through that seller's clone bot before normal main-bot handlers.
+    application.add_handler(
+        MessageHandler(filters.ALL, handle_owner_topic_reply),
+        group=-1000,
+    )
     for handler in seller_handlers():
         application.add_handler(handler, group=-10)
     # Main SaaS seller-plan Telegram Stars checkout/fulfillment.
