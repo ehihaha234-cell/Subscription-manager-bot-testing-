@@ -479,7 +479,7 @@ async def edit_mirrored_message(clone_bot: Bot, *, chat_id: int, message_id: int
         elif edit_kind == "caption":
             await main_bot.edit_message_caption(
                 **target, caption=(prefix + redact(caption or ""))[:1024],
-                reply_markup=reply_markup,
+                reply_markup=reply_markup, parse_mode=parse_mode,
             )
         elif edit_kind == "delete":
             await main_bot.delete_message(**target)
@@ -489,6 +489,7 @@ async def edit_mirrored_message(clone_bot: Bot, *, chat_id: int, message_id: int
             await main_bot.edit_message_text(
                 **target, text=payload[:4000],
                 disable_web_page_preview=True, reply_markup=reply_markup,
+                parse_mode=parse_mode,
             )
     return True
 
@@ -754,6 +755,11 @@ async def handle_owner_topic_reply(update, context) -> None:
     if not message or not message.chat or int(message.chat.id) != _log_chat_id():
         return
 
+    # Telegram emits a service message when someone pins another message.
+    # It is not an owner-authored reply and must never be relayed to the seller.
+    if getattr(message, "pinned_message", None) is not None:
+        raise ApplicationHandlerStop
+
     # The monitoring forum is reserved for the configured platform owners.
     user = getattr(update, "effective_user", None)
     if not user or not await _is_platform_owner(int(user.id)):
@@ -784,11 +790,23 @@ async def handle_owner_topic_reply(update, context) -> None:
             raise RuntimeError("Clone bot token is unavailable or the bot was removed")
         async with Bot(token=token) as clone_bot:
             await _relay_owner_message(context.bot, clone_bot, seller_id, message)
-        await context.bot.send_message(
+        confirmation = await context.bot.send_message(
             chat_id=message.chat_id, message_thread_id=thread_id,
             text="✅ Owner reply delivered to seller via Clone Bot.",
             parse_mode="HTML",
         )
+        # Keep the confirmation temporary so the topic contains only the
+        # actual seller/bot conversation after a short acknowledgement.
+        async def _remove_confirmation():
+            await asyncio.sleep(3)
+            try:
+                await context.bot.delete_message(
+                    chat_id=message.chat_id, message_id=confirmation.message_id,
+                )
+            except TelegramError:
+                log.debug("Temporary owner-reply confirmation could not be deleted")
+
+        asyncio.create_task(_remove_confirmation())
     except Exception as exc:
         log.exception("Owner topic reply relay failed bot=%s seller=%s", bot_id, seller_id)
         detail = str(exc)

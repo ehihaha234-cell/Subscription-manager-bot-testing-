@@ -203,7 +203,7 @@ class ProtectedExtBot(ExtBot):
             logging.getLogger(__name__).exception("Seller conversation edit monitor failed")
 
     async def _sync_monitor_edit(self, chat_id, message_id, *, text=None, caption=None,
-                                 reply_markup=None, edit_kind="text"):
+                                 reply_markup=None, edit_kind="text", parse_mode=None):
         try:
             from services.conversation_monitor import edit_mirrored_message
             if chat_id is None or message_id is None:
@@ -211,7 +211,7 @@ class ProtectedExtBot(ExtBot):
             await edit_mirrored_message(
                 self, chat_id=int(chat_id), message_id=int(message_id),
                 text=text, caption=caption, reply_markup=reply_markup,
-                edit_kind=edit_kind,
+                edit_kind=edit_kind, parse_mode=parse_mode,
             )
         except Exception:
             import logging
@@ -225,6 +225,10 @@ class ProtectedExtBot(ExtBot):
         await self._sync_monitor_edit(
             chat_id, message_id, text=str(text or ""),
             reply_markup=kwargs.get("reply_markup"), edit_kind="text",
+            parse_mode=(
+                kwargs.get("parse_mode")
+                or getattr(getattr(self, "defaults", None), "parse_mode", None)
+            ),
         )
         return result
 
@@ -236,6 +240,10 @@ class ProtectedExtBot(ExtBot):
         await self._sync_monitor_edit(
             chat_id, message_id, caption=str(caption or ""),
             reply_markup=kwargs.get("reply_markup"), edit_kind="caption",
+            parse_mode=(
+                kwargs.get("parse_mode")
+                or getattr(getattr(self, "defaults", None), "parse_mode", None)
+            ),
         )
         return result
 
