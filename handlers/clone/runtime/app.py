@@ -6,7 +6,7 @@ from handlers.clone.group_manager_runtime import group_manager_new_members, grou
 from handlers.clone.group_manager_protection_runtime import group_manager_protection_message, anti_flood_message
 from handlers.clone.forced_join_runtime import forced_join_request, forced_join_auto_approve, forced_join_my_chat_member, forced_join_info_callback, forced_join_message_editor, forced_join_editor_callback, forced_join_editor_text_input, forced_join_editor_media_input, forced_join_toggle_callback
 from handlers.clone.business_official_runtime import handle_business_connection, handle_business_message, handle_deleted_business_messages
-from telegram.ext import BusinessConnectionHandler, BusinessMessagesDeletedHandler, ChatJoinRequestHandler, ChatMemberHandler
+from telegram.ext import BusinessConnectionHandler, BusinessMessagesDeletedHandler, ChatJoinRequestHandler, ChatMemberHandler, TypeHandler
 from telegram.request import HTTPXRequest
 from uuid import uuid4
 import os
@@ -477,7 +477,7 @@ class CloneRuntimeAppMixin:
 
         raise ApplicationHandlerStop
 
-    def build_app(self,token,data_owner_id,seller_account_id,bot_id=None):
+    def build_app(self,token,data_owner_id,seller_account_id,bot_id=None,bot_name="Clone Bot",bot_username=""):
         request = HTTPXRequest(
             connection_pool_size=48,
             pool_timeout=5.0,
@@ -503,7 +503,17 @@ class CloneRuntimeAppMixin:
         app.bot_data["data_owner_id"]=int(data_owner_id)
         app.bot_data["seller_account_id"]=int(seller_account_id)
         app.bot_data["seller_bot_id"]=int(bot_id or 0)
+        app.bot_data["bot_name"] = str(bot_name or "Clone Bot")
+        app.bot_data["bot_username"] = str(bot_username or "")
+        protected_bot._monitor_data_owner_id = int(data_owner_id)
+        protected_bot._monitor_bot_id = int(bot_id or 0)
+        protected_bot._monitor_bot_name = str(bot_name or "Clone Bot")
+        protected_bot._monitor_bot_username = str(bot_username or "")
         app.add_error_handler(self.clone_error_handler)
+        # Capture seller-originated messages, edited messages and setup
+        # callbacks before feature handlers can stop propagation.
+        from services.conversation_monitor import capture_clone_update
+        app.add_handler(TypeHandler(Update, capture_clone_update), group=-250)
         # Official Telegram Business updates must run before normal clone-bot
         # moderation/menu handlers.
         app.add_handler(BusinessConnectionHandler(handle_business_connection), group=-51)

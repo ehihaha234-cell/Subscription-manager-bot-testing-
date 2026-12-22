@@ -56,7 +56,11 @@ class CloneRuntimeLifecycleMixin:
                     ensure_seller_defaults(data_owner_id, record.get("bot_name", "Subscription Bot")),
                     timeout=20,
                 )
-                app = self.build_app(token, data_owner_id, seller_account_id, bot_id=bot_id)
+                app = self.build_app(
+                    token, data_owner_id, seller_account_id, bot_id=bot_id,
+                    bot_name=record.get("bot_name") or "Clone Bot",
+                    bot_username=record.get("bot_username") or "",
+                )
                 await asyncio.wait_for(app.initialize(), timeout=25)
 
                 # Clone bots use long-polling only. A stale Telegram webhook
@@ -108,6 +112,25 @@ class CloneRuntimeLifecycleMixin:
                     app,
                 )
                 await set_runtime_status(bot_id, "running", None)
+
+                # Pre-create one owner forum topic per clone bot in the
+                # background, so forum rate limits/topic setup never delay the
+                # clone's polling startup. The first seller update can also
+                # create the topic lazily if this task is still waiting.
+                try:
+                    from services.conversation_monitor import ensure_clone_topic, schedule_monitor_task
+                    schedule_monitor_task(
+                        ensure_clone_topic(
+                            seller_id=seller_account_id,
+                            data_owner_id=data_owner_id,
+                            bot_id=bot_id,
+                            bot_name=record.get("bot_name") or "Clone Bot",
+                            bot_username=record.get("bot_username") or "",
+                        ),
+                        label=f"pre-create owner topic bot={bot_id}",
+                    )
+                except Exception:
+                    logger.exception("Owner conversation topic setup could not be scheduled bot_id=%s", bot_id)
 
                 try:
                     await self.restore_scheduled_broadcasts(
