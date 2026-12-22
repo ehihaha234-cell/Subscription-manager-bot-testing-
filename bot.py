@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from telegram import Update
-from telegram.ext import Application, MessageHandler, filters
+from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
 from config import ADMIN_IDS, BOT_TOKEN, validate_runtime_config
 from database.admins import initialize_admins
@@ -58,7 +58,7 @@ from services.broadcast_service import resume_broadcasts
 from services.business_automation_runtime import business_automation_runtime
 from services.conversation_monitor import (
     configure_monitor_main_bot, drain_monitor_tasks, handle_owner_topic_reply,
-    initialize_conversation_monitor_indexes,
+    initialize_conversation_monitor_indexes, monitoring_command,
 )
 
 logger = logging.getLogger(__name__)
@@ -322,6 +322,7 @@ def register_handlers(application: Application) -> None:
     """Register handlers in a deterministic priority order."""
     # Owner replies in the configured forum topic are routed to the matching
     # seller through that seller's clone bot before normal main-bot handlers.
+    application.add_handler(CommandHandler("monitoring", monitoring_command), group=-1001)
     application.add_handler(
         MessageHandler(filters.ALL, handle_owner_topic_reply),
         group=-1000,
