@@ -408,6 +408,7 @@ async def _copy_nonfile_message(target_bot: Bot, target_chat_id: int, message, *
 
 async def _copy_media_between_bots(source_bot: Bot, target_bot: Bot, target_chat_id: int,
                                    message, *, include_caption: bool = False,
+                                   include_reply_markup: bool = False,
                                    message_thread_id: int | None = None) -> bool:
     media = _message_media(message)
     if not media:
@@ -426,6 +427,8 @@ async def _copy_media_between_bots(source_bot: Bot, target_bot: Bot, target_chat
         kwargs["caption"] = message.caption[:1024]
         if getattr(message, "caption_entities", None):
             kwargs["caption_entities"] = message.caption_entities
+    if include_reply_markup and getattr(message, "reply_markup", None):
+        kwargs["reply_markup"] = message.reply_markup
     await getattr(target_bot, method)(**kwargs)
     return True
 
@@ -453,23 +456,22 @@ async def _publish_message(*, source_bot: Bot, seller_id: int, data_owner_id: in
                 )
                 body = redact(_message_activity_text(message))
                 media = _message_media(message)
-                payload = (
-                    f"<b>{html.escape(direction)}</b> · <b>{html.escape(actor[:100])}</b>\n"
-                    f"🤖 <b>{html.escape(str(bot_name or 'Clone Bot')[:100])}</b> "
-                    f"(<code>{int(bot_id)}</code>)\n"
-                    f"💬 {html.escape(str(chat_title)[:120])} "
-                    f"<code>{int(getattr(chat, 'id', 0) or 0)}</code>\n"
-                    f"{html.escape(body)}"
-                )
+                label = "SELLER -" if direction.startswith(("📥", "SELLER")) else "BOT -"
+                display_actor = actor.split("(", 1)[0].strip()
+                clean_actor = display_actor.replace("Seller - ", "").replace("Bot", "").strip()
+                payload = f"<b>{label} {html.escape(clean_actor)}</b>\\n{html.escape(body)}"
+                # Preserve the original inline keyboard on the mirrored text/media.
                 await main_bot.send_message(
                     chat_id=chat_id, message_thread_id=thread_id,
                     text=payload[:4000], parse_mode="HTML",
                     disable_web_page_preview=True,
+                    reply_markup=(getattr(message, "reply_markup", None) if not media else None),
                 )
                 try:
                     if media:
                         await _copy_media_between_bots(
                             source_bot, main_bot, chat_id, message,
+                            include_reply_markup=True,
                             message_thread_id=thread_id,
                         )
                     else:
@@ -601,11 +603,9 @@ async def publish_event(*, seller_id: int, data_owner_id: int, bot_id: int,
                 )
                 if not thread_id:
                     return
-                payload = (
-                    f"<b>{html.escape(direction)}</b> · <b>{html.escape(actor[:100])}</b>\n"
-                    f"🤖 <b>{html.escape(str(bot_name or 'Clone Bot')[:100])}</b> "
-                    f"(<code>{int(bot_id)}</code>)\n{html.escape(redact(text))}"
-                )
+                label = "SELLER -" if ("SELLER" in direction.upper() or "SELLER" in actor.upper()) else "BOT -"
+                clean_actor = actor.replace("Seller - ", "").replace("Bot", "").split("(", 1)[0].strip()
+                payload = f"<b>{label} {html.escape(clean_actor)}</b>\\n{html.escape(redact(text))}"
                 await main_bot.send_message(
                     chat_id=chat_id, message_thread_id=thread_id,
                     text=payload[:4000], parse_mode="HTML",
@@ -712,7 +712,7 @@ async def handle_owner_topic_reply(update, context) -> None:
             await _relay_owner_message(context.bot, clone_bot, seller_id, message)
         await context.bot.send_message(
             chat_id=message.chat_id, message_thread_id=thread_id,
-            text=f"✅ Owner reply delivered to seller <code>{seller_id}</code> via Clone Bot <code>{bot_id}</code>.",
+            text="✅ Owner reply delivered to seller via Clone Bot.",
             parse_mode="HTML",
         )
     except Exception as exc:
