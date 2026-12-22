@@ -202,41 +202,64 @@ class ProtectedExtBot(ExtBot):
             import logging
             logging.getLogger(__name__).exception("Seller conversation edit monitor failed")
 
+    async def _sync_monitor_edit(self, chat_id, message_id, *, text=None, caption=None,
+                                 reply_markup=None, edit_kind="text"):
+        try:
+            from services.conversation_monitor import edit_mirrored_message
+            if chat_id is None or message_id is None:
+                return
+            await edit_mirrored_message(
+                self, chat_id=int(chat_id), message_id=int(message_id),
+                text=text, caption=caption, reply_markup=reply_markup,
+                edit_kind=edit_kind,
+            )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Monitoring mirror edit failed")
+
     async def edit_message_text(self, *args: Any, **kwargs: Any):
         result = await super().edit_message_text(*args, **kwargs)
-        # PTB edit_message_text positional order is (text, chat_id, message_id).
         chat_id = kwargs.get("chat_id", args[1] if len(args) > 1 else None)
+        message_id = kwargs.get("message_id", args[2] if len(args) > 2 else None)
         text = kwargs.get("text", args[0] if args else "")
-        await self._monitor_seller_edit(chat_id, str(text or ""), "Edited message text")
+        await self._sync_monitor_edit(
+            chat_id, message_id, text=str(text or ""),
+            reply_markup=kwargs.get("reply_markup"), edit_kind="text",
+        )
         return result
 
     async def edit_message_caption(self, *args: Any, **kwargs: Any):
         result = await super().edit_message_caption(*args, **kwargs)
-        # PTB edit_message_caption positional order starts with caption, then chat_id.
         chat_id = kwargs.get("chat_id", args[1] if len(args) > 1 else None)
+        message_id = kwargs.get("message_id", args[2] if len(args) > 2 else None)
         caption = kwargs.get("caption", args[0] if args else "")
-        await self._monitor_seller_edit(chat_id, str(caption or ""), "Edited message caption")
+        await self._sync_monitor_edit(
+            chat_id, message_id, caption=str(caption or ""),
+            reply_markup=kwargs.get("reply_markup"), edit_kind="caption",
+        )
         return result
 
     async def delete_message(self, *args: Any, **kwargs: Any):
         result = await super().delete_message(*args, **kwargs)
         chat_id = kwargs.get("chat_id", args[0] if args else None)
-        message_id = kwargs.get("message_id", args[1] if len(args) > 1 else "")
-        await self._monitor_seller_edit(chat_id, str(message_id), "Deleted message")
+        message_id = kwargs.get("message_id", args[1] if len(args) > 1 else None)
+        await self._sync_monitor_edit(chat_id, message_id, edit_kind="delete")
         return result
-
 
     async def edit_message_reply_markup(self, *args: Any, **kwargs: Any):
         result = await super().edit_message_reply_markup(*args, **kwargs)
         chat_id = kwargs.get("chat_id", args[0] if args else None)
-        await self._monitor_seller_edit(chat_id, "Inline keyboard updated", "Edited message controls")
+        message_id = kwargs.get("message_id", args[1] if len(args) > 1 else None)
+        await self._sync_monitor_edit(
+            chat_id, message_id, reply_markup=kwargs.get("reply_markup"),
+            edit_kind="markup",
+        )
         return result
-
 
     async def edit_message_media(self, *args: Any, **kwargs: Any):
         result = await super().edit_message_media(*args, **kwargs)
-        chat_id = kwargs.get("chat_id", args[1] if len(args) > 1 else None)
-        await self._monitor_seller_edit(chat_id, "Message media updated", "Edited message media")
+        # Media replacement needs a fresh cross-bot upload. Keep the existing
+        # mirrored message stable; its text/keyboard edits are synchronized above.
         return result
 
     async def delete_messages(self, *args: Any, **kwargs: Any):

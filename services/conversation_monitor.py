@@ -167,6 +167,11 @@ async def initialize_conversation_monitor_indexes() -> None:
         [("chat_id", 1), ("thread_id", 1)],
         name="owner_conversation_topics_chat_thread",
     )
+    await get_database()["owner_conversation_message_map"].create_index(
+        [("bot_id", 1), ("source_chat_id", 1), ("source_message_id", 1)],
+        name="owner_conversation_message_map_source",
+        unique=True,
+    )
 
 
 def schedule_monitor_task(coroutine, *, label: str = "conversation monitor") -> asyncio.Task:
@@ -409,7 +414,8 @@ async def _copy_nonfile_message(target_bot: Bot, target_chat_id: int, message, *
 async def _copy_media_between_bots(source_bot: Bot, target_bot: Bot, target_chat_id: int,
                                    message, *, include_caption: bool = False,
                                    include_reply_markup: bool = False,
-                                   message_thread_id: int | None = None) -> bool:
+                                   message_thread_id: int | None = None,
+                                   caption_prefix: str = "") -> bool:
     media = _message_media(message)
     if not media:
         return False
@@ -423,13 +429,67 @@ async def _copy_media_between_bots(source_bot: Bot, target_bot: Bot, target_chat
     kwargs = {"chat_id": int(target_chat_id), method.removeprefix("send_"): upload}
     if message_thread_id:
         kwargs["message_thread_id"] = int(message_thread_id)
-    if include_caption and message.caption and media_type != "video_note":
-        kwargs["caption"] = message.caption[:1024]
-        if getattr(message, "caption_entities", None):
-            kwargs["caption_entities"] = message.caption_entities
+    if include_caption and media_type != "video_note":
+        caption = (caption_prefix + str(message.caption or "")).strip()
+        if caption:
+            kwargs["caption"] = caption[:1024]
+            if not caption_prefix and getattr(message, "caption_entities", None):
+                kwargs["caption_entities"] = message.caption_entities
     if include_reply_markup and getattr(message, "reply_markup", None):
         kwargs["reply_markup"] = message.reply_markup
-    await getattr(target_bot, method)(**kwargs)
+    return await getattr(target_bot, method)(**kwargs)
+
+
+async def _save_message_mapping(*, bot_id: int, source_chat_id: int, source_message_id: int,
+                                topic_chat_id: int, thread_id: int, mirror_message_id: int) -> None:
+    await get_database()["owner_conversation_message_map"].update_one(
+        {"bot_id": int(bot_id), "source_chat_id": int(source_chat_id),
+         "source_message_id": int(source_message_id)},
+        {"$set": {
+            "bot_id": int(bot_id), "source_chat_id": int(source_chat_id),
+            "source_message_id": int(source_message_id), "topic_chat_id": int(topic_chat_id),
+            "thread_id": int(thread_id), "mirror_message_id": int(mirror_message_id),
+            "updated_at": datetime.now(timezone.utc),
+        }},
+        upsert=True,
+    )
+
+
+async def edit_mirrored_message(clone_bot: Bot, *, chat_id: int, message_id: int,
+                                text: str | None = None, caption: str | None = None,
+                                reply_markup=None, edit_kind: str = "text",
+                                prefix: str = "🤖 BOT ·\n") -> bool:
+    """Apply clone-bot edits to the existing message in its owner monitoring topic."""
+    bot_id = int(getattr(clone_bot, "_monitor_bot_id", 0) or 0)
+    if not bot_id or not _log_chat_id():
+        return False
+    mapping = await get_database()["owner_conversation_message_map"].find_one({
+        "bot_id": bot_id, "source_chat_id": int(chat_id),
+        "source_message_id": int(message_id),
+    })
+    if not mapping:
+        return False
+    async with _main_bot() as main_bot:
+        target = {
+            "chat_id": int(mapping["topic_chat_id"]),
+            "message_id": int(mapping["mirror_message_id"]),
+        }
+        if edit_kind == "markup":
+            await main_bot.edit_message_reply_markup(**target, reply_markup=reply_markup)
+        elif edit_kind == "caption":
+            await main_bot.edit_message_caption(
+                **target, caption=(prefix + redact(caption or ""))[:1024],
+                reply_markup=reply_markup,
+            )
+        elif edit_kind == "delete":
+            await main_bot.delete_message(**target)
+            await get_database()["owner_conversation_message_map"].delete_one({"_id": mapping["_id"]})
+        else:
+            payload = prefix + redact(text or "")
+            await main_bot.edit_message_text(
+                **target, text=payload[:4000],
+                disable_web_page_preview=True, reply_markup=reply_markup,
+            )
     return True
 
 
@@ -459,30 +519,39 @@ async def _publish_message(*, source_bot: Bot, seller_id: int, data_owner_id: in
                 label = "SELLER -" if direction.startswith(("📥", "SELLER")) else "BOT -"
                 display_actor = actor.split("(", 1)[0].strip()
                 clean_actor = display_actor.replace("Seller - ", "").replace("Bot", "").strip()
-                payload = f"<b>{label} {html.escape(clean_actor)}</b>\\n{html.escape(body)}"
-                # Preserve the original inline keyboard on the mirrored text/media.
-                await main_bot.send_message(
-                    chat_id=chat_id, message_thread_id=thread_id,
-                    text=payload[:4000], parse_mode="HTML",
-                    disable_web_page_preview=True,
-                    reply_markup=(getattr(message, "reply_markup", None) if not media else None),
-                )
-                try:
-                    if media:
-                        await _copy_media_between_bots(
-                            source_bot, main_bot, chat_id, message,
-                            include_reply_markup=True,
-                            message_thread_id=thread_id,
+                payload = f"<b>{label} {html.escape(clean_actor)}</b>\n{html.escape(body)}"
+                # Keep the inline keyboard attached to the mirrored message so
+                # the owner sees the same button layout as in the clone-bot chat.
+                mirrored = None
+                if media:
+                    mirrored = await _copy_media_between_bots(
+                        source_bot, main_bot, chat_id, message,
+                        include_caption=True, include_reply_markup=True,
+                        message_thread_id=thread_id,
+                        caption_prefix=f"{label} {clean_actor}\n",
+                    )
+                    if not mirrored:
+                        mirrored = await main_bot.send_message(
+                            chat_id=chat_id, message_thread_id=thread_id,
+                            text=payload[:4000], parse_mode="HTML",
+                            disable_web_page_preview=True,
+                            reply_markup=getattr(message, "reply_markup", None),
                         )
-                    else:
-                        await _copy_nonfile_message(
-                            main_bot, chat_id, message, message_thread_id=thread_id,
-                        )
-                except Exception:
-                    log.exception("Conversation monitor media/content copy failed bot_id=%s", bot_id)
-                    await main_bot.send_message(
+                else:
+                    mirrored = await main_bot.send_message(
                         chat_id=chat_id, message_thread_id=thread_id,
-                        text="⚠️ Media/content could not be copied. The message text/activity is logged.",
+                        text=payload[:4000], parse_mode="HTML",
+                        disable_web_page_preview=True,
+                        reply_markup=getattr(message, "reply_markup", None),
+                    )
+                    await _copy_nonfile_message(
+                        main_bot, chat_id, message, message_thread_id=thread_id,
+                    )
+                if mirrored and getattr(mirrored, "message_id", None):
+                    await _save_message_mapping(
+                        bot_id=bot_id, source_chat_id=int(message.chat_id),
+                        source_message_id=int(message.message_id), topic_chat_id=chat_id,
+                        thread_id=thread_id, mirror_message_id=int(mirrored.message_id),
                     )
         except Exception:
             log.exception("Conversation monitor publish failed seller=%s bot=%s", seller_id, bot_id)
@@ -500,18 +569,10 @@ async def capture_clone_update(update, context) -> None:
 
     callback = getattr(update, "callback_query", None)
     if callback and callback.from_user and int(callback.from_user.id) == seller_id:
-        username = f"@{callback.from_user.username}" if callback.from_user.username else callback.from_user.full_name
-        where = ""
+        # Button presses are represented by the original message's edited text
+        # or keyboard. Do not create a separate "Button/action" log message.
         if callback.message and callback.message.chat:
             _mark_seller_chat_activity(context.bot, callback.message.chat.id)
-            where = f" in {callback.message.chat.title or callback.message.chat.full_name or 'chat'}"
-        schedule_monitor_task(publish_event(
-            seller_id=seller_id, data_owner_id=data_owner_id, bot_id=bot_id,
-            bot_name=bot_name, bot_username=bot_username,
-            direction="⚙️ SELLER SETUP / ACTIVITY",
-            actor=f"Seller - {username}",
-            text=f"Button/action: {callback.data or '[callback]'}{where}",
-        ), label=f"monitor callback bot={bot_id}")
         return
 
     message = getattr(update, "effective_message", None)
@@ -523,7 +584,20 @@ async def capture_clone_update(update, context) -> None:
         if chat:
             _mark_seller_chat_activity(context.bot, chat.id)
         username = f"@{user.username}" if user.username else user.full_name
-        direction = "📥 SELLER EDITED" if getattr(update, "edited_message", None) else "📥 SELLER"
+        if getattr(update, "edited_message", None):
+            try:
+                updated = await edit_mirrored_message(
+                    context.bot, chat_id=int(message.chat_id),
+                    message_id=int(message.message_id),
+                    text=_message_activity_text(message),
+                    reply_markup=getattr(message, "reply_markup", None),
+                    edit_kind="text", prefix="📥 SELLER ·\n",
+                )
+                if updated:
+                    return
+            except Exception:
+                log.exception("Could not synchronize edited seller message bot_id=%s", bot_id)
+        direction = "📥 SELLER"
         schedule_monitor_task(_publish_message(
             source_bot=context.bot, seller_id=seller_id, data_owner_id=data_owner_id,
             bot_id=bot_id, bot_name=bot_name, bot_username=bot_username,
@@ -605,7 +679,7 @@ async def publish_event(*, seller_id: int, data_owner_id: int, bot_id: int,
                     return
                 label = "SELLER -" if ("SELLER" in direction.upper() or "SELLER" in actor.upper()) else "BOT -"
                 clean_actor = actor.replace("Seller - ", "").replace("Bot", "").split("(", 1)[0].strip()
-                payload = f"<b>{label} {html.escape(clean_actor)}</b>\\n{html.escape(redact(text))}"
+                payload = f"<b>{label} {html.escape(clean_actor)}</b>\n{html.escape(redact(text))}"
                 await main_bot.send_message(
                     chat_id=chat_id, message_thread_id=thread_id,
                     text=payload[:4000], parse_mode="HTML",
