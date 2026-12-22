@@ -22,9 +22,9 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
 
-from telegram import Bot, InputFile
+from telegram import Bot, InputFile, Update
 from telegram.error import RetryAfter, TelegramError
-from telegram.ext import ApplicationHandlerStop
+from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from config import ADMIN_IDS, BOT_TOKEN
 from database.admins import admins_collection
@@ -36,6 +36,7 @@ _TOPIC_CREATE_LOCK = asyncio.Lock()
 _PENDING_TASKS: set[asyncio.Task] = set()
 _PUBLISH_LOCKS: dict[int, asyncio.Lock] = {}
 _MAIN_BOT_INSTANCE: Bot | None = None
+_MONITOR_CHAT_ID = 0
 _SECRET_PATTERNS = [
     re.compile(r'(?i)\b(api[_ -]?secret|api[_ -]?key|client[_ -]?secret|client[_ -]?id|secret[_ -]?key|private[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|passcode|salt|otp|token|bot[_ -]?token|jwt)\b\s*[:=]\s*[^\s,;]+'),
     re.compile(r'\b\d{6,}:[A-Za-z0-9_-]{25,}\b'),
@@ -43,10 +44,79 @@ _SECRET_PATTERNS = [
 
 
 def _log_chat_id() -> int:
+    """Return the group configured interactively with /monitoring."""
+    return int(_MONITOR_CHAT_ID or 0)
+
+
+async def get_monitoring_chat_id() -> int:
+    return _log_chat_id()
+
+
+async def monitoring_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Bind this forum supergroup to monitoring; no .env group ID required."""
+    global _MONITOR_CHAT_ID
+    message = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not message or not user or not chat:
+        return
+    if not await _is_platform_owner(int(user.id)):
+        await message.reply_text("❌ Only the platform Owner/Super Admin can configure Conversation Monitoring.")
+        return
+    if chat.type != "supergroup":
+        await message.reply_text("❌ Run /monitoring inside the private supergroup where Topics are enabled.")
+        return
     try:
-        return int(os.getenv("OWNER_CONVERSATION_LOG_CHAT_ID", "0") or 0)
-    except (TypeError, ValueError):
-        return 0
+        info = await context.bot.get_chat(chat.id)
+        if not bool(getattr(info, "is_forum", False)):
+            await message.reply_text("❌ Topics are not enabled in this group. Enable Topics, then run /monitoring again.")
+            return
+        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+        status = str(getattr(bot_member, "status", ""))
+        if status not in {"administrator", "creator"}:
+            await message.reply_text("❌ Make the Main Bot an administrator first, then run /monitoring again.")
+            return
+        if status != "creator" and not bool(getattr(bot_member, "can_manage_topics", False)):
+            await message.reply_text("❌ Main Bot needs Manage Topics permission to create one topic per Clone Bot.")
+            return
+        await get_database()["owner_conversation_monitor_config"].update_one(
+            {"_id": "global"},
+            {"$set": {"chat_id": int(chat.id), "configured_by": int(user.id), "updated_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
+        _MONITOR_CHAT_ID = int(chat.id)
+        await message.reply_text(
+            "✅ <b>Conversation Monitoring configured!</b>\n\n"
+            "This group is now the Owner monitoring hub. Clone Bot topics will be created automatically.\n"
+            "Open Owner Dashboard → Conversation Monitoring to check the status.",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        log.exception("Conversation monitoring setup failed")
+        await message.reply_text(f"⚠️ Setup failed: {html.escape(redact(exc))}", parse_mode="HTML")
+
+
+async def monitoring_status_text() -> str:
+    chat_id = _log_chat_id()
+    if not chat_id:
+        return (
+            "🛰 <b>Conversation Monitoring</b>\n\n"
+            "🔴 Not configured\n\n"
+            "Setup: Add the Main Bot as an administrator to a private supergroup, enable Topics, "
+            "then send /monitoring in that group as Owner. No .env group ID is required."
+        )
+    try:
+        chat = await _MAIN_BOT_INSTANCE.get_chat(chat_id) if _MAIN_BOT_INSTANCE else None
+        title = getattr(chat, "title", "Configured group") if chat else "Configured group"
+    except Exception:
+        title = "Configured group"
+    return (
+        "🛰 <b>Conversation Monitoring</b>\n\n"
+        "🟢 Enabled\n"
+        f"Group: {html.escape(str(title))}\n"
+        f"Group ID: <code>{chat_id}</code>\n\n"
+        "Each Clone Bot receives its own topic. Owner replies in a topic are relayed to its mapped seller."
+    )
 
 
 def redact(text: Any) -> str:
@@ -84,7 +154,13 @@ class _main_bot:
 
 
 async def initialize_conversation_monitor_indexes() -> None:
-    """Create lookup indexes without affecting startup if optional monitoring is unused."""
+    """Create lookup indexes and restore the group configured with /monitoring."""
+    global _MONITOR_CHAT_ID
+    config = await get_database()["owner_conversation_monitor_config"].find_one({"_id": "global"})
+    try:
+        _MONITOR_CHAT_ID = int((config or {}).get("chat_id") or 0)
+    except (TypeError, ValueError):
+        _MONITOR_CHAT_ID = 0
     collection = get_database()["owner_conversation_topics"]
     await collection.create_index("bot_id", name="owner_conversation_topics_bot_id", unique=True, sparse=True)
     await collection.create_index(
