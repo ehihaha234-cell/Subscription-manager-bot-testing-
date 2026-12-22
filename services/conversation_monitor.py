@@ -458,7 +458,8 @@ async def _save_message_mapping(*, bot_id: int, source_chat_id: int, source_mess
 async def edit_mirrored_message(clone_bot: Bot, *, chat_id: int, message_id: int,
                                 text: str | None = None, caption: str | None = None,
                                 reply_markup=None, edit_kind: str = "text",
-                                prefix: str = "🤖 BOT ·\n") -> bool:
+                                prefix: str = "🤖 BOT ·\n",
+                                parse_mode: str | None = None) -> bool:
     """Apply clone-bot edits to the existing message in its owner monitoring topic."""
     bot_id = int(getattr(clone_bot, "_monitor_bot_id", 0) or 0)
     if not bot_id or not _log_chat_id():
@@ -479,7 +480,7 @@ async def edit_mirrored_message(clone_bot: Bot, *, chat_id: int, message_id: int
         elif edit_kind == "caption":
             await main_bot.edit_message_caption(
                 **target, caption=(prefix + redact(caption or ""))[:1024],
-                reply_markup=reply_markup, parse_mode=parse_mode,
+                reply_markup=reply_markup, parse_mode=(parse_mode or "HTML"),
             )
         elif edit_kind == "delete":
             await main_bot.delete_message(**target)
@@ -489,7 +490,7 @@ async def edit_mirrored_message(clone_bot: Bot, *, chat_id: int, message_id: int
             await main_bot.edit_message_text(
                 **target, text=payload[:4000],
                 disable_web_page_preview=True, reply_markup=reply_markup,
-                parse_mode=parse_mode,
+                parse_mode=(parse_mode or "HTML"),
             )
     return True
 
