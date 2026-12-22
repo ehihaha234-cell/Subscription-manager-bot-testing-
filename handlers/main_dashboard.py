@@ -34,6 +34,7 @@ from database.sellers import (
 from database.users import total_users, users_collection
 from services.bot_manager import bot_manager
 from services.clone_backup import create_clone_backup
+from services.conversation_monitor import monitoring_status_text
 from database.seller_subscriptions import effective_plan, seller_usage, seller_active_subscriber_count, clone_active_subscriber_count
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -65,6 +66,7 @@ def owner_dashboard_keyboard():
         [InlineKeyboardButton("🌐 Official Links Settings", callback_data="official_settings")],
         [InlineKeyboardButton("🏷 Branding", callback_data="sub_mgmt_branding")],
         [InlineKeyboardButton("🤖 Clone Bot Backup", callback_data="main_owner_clone_backups")],
+        [InlineKeyboardButton("🛰 Conversation Monitoring", callback_data="main_owner_conversation_monitor")],
         [InlineKeyboardButton("🩺 Health Monitoring", callback_data="owner_health")],
         [InlineKeyboardButton("⚡ Performance Monitor", callback_data="owner_performance")],
         [InlineKeyboardButton("📜 Terms & Policy", callback_data="owner_terms_policy")],
@@ -1655,6 +1657,38 @@ async def main_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             await owner_dashboard_text(),
             reply_markup=owner_dashboard_keyboard(),
+        )
+        return
+
+    if action == "main_owner_conversation_monitor":
+        if not await is_admin(user_id):
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        await query.edit_message_text(
+            await monitoring_status_text(),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔄 Refresh Status", callback_data="main_owner_conversation_monitor")],
+                [InlineKeyboardButton("📖 Setup Instructions", callback_data="main_owner_conversation_monitor_help")],
+                [InlineKeyboardButton("⬅ Owner Dashboard", callback_data="main_owner_dashboard")],
+            ]),
+        )
+        return
+
+    if action == "main_owner_conversation_monitor_help":
+        if not await is_admin(user_id):
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        await query.edit_message_text(
+            "🛰 <b>Conversation Monitoring Setup</b>\n\n"
+            "1. Create a private Telegram supergroup.\n"
+            "2. Enable Topics in group settings.\n"
+            "3. Add the Main Bot as administrator.\n"
+            "4. Give it Manage Topics and Send Messages permissions.\n"
+            "5. As Owner, send /monitoring inside that group.\n\n"
+            "The bot saves the group automatically. No .env group ID is needed.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅ Back", callback_data="main_owner_conversation_monitor")]]),
         )
         return
 
