@@ -1,111 +1,654 @@
-"""Central seller/clone conversation logging for the owner forum group.
+"""Owner-side monitoring for each clone bot's seller conversations.
 
-Secrets are deliberately redacted. Configure OWNER_CONVERSATION_LOG_CHAT_ID
-with the ID of a Telegram supergroup where the main bot is an administrator
+The main bot publishes the seller's incoming messages, setup callbacks and the
+clone bot's outgoing replies into one forum topic per clone bot. An authorized
+platform owner can reply in that topic; the reply is delivered to the seller
+through that clone bot. Configure OWNER_CONVERSATION_LOG_CHAT_ID with a private
+Telegram supergroup in forum/topics mode and make the main bot an administrator
 with Manage Topics and Send Messages permissions.
+
+Text secrets are redacted before they are published. Monitoring is limited to
+the clone bot's seller account and does not collect ordinary customer chats.
 """
+from __future__ import annotations
+
+import asyncio
 import html
 import logging
 import os
 import re
+import time
 from datetime import datetime, timezone
+from io import BytesIO
+from typing import Any
 
-from telegram import Bot
-from config import BOT_TOKEN
+from telegram import Bot, InputFile
+from telegram.error import RetryAfter, TelegramError
+from telegram.ext import ApplicationHandlerStop
+
+from config import ADMIN_IDS, BOT_TOKEN
+from database.admins import admins_collection
 from database.mongo import get_database
 
 log = logging.getLogger(__name__)
+_TOPIC_LOCKS: dict[int, asyncio.Lock] = {}
+_TOPIC_CREATE_LOCK = asyncio.Lock()
+_PENDING_TASKS: set[asyncio.Task] = set()
+_PUBLISH_LOCKS: dict[int, asyncio.Lock] = {}
+_MAIN_BOT_INSTANCE: Bot | None = None
 _SECRET_PATTERNS = [
-    re.compile(r'(?i)(api[_ -]?secret|api[_ -]?key|password|passwd|token|bot[_ -]?token|jwt)\s*[:=]\s*[^\s,;]+'),
+    re.compile(r'(?i)\b(api[_ -]?secret|api[_ -]?key|client[_ -]?secret|client[_ -]?id|secret[_ -]?key|private[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|passcode|salt|otp|token|bot[_ -]?token|jwt)\b\s*[:=]\s*[^\s,;]+'),
     re.compile(r'\b\d{6,}:[A-Za-z0-9_-]{25,}\b'),
 ]
 
 
-def redact(text: str) -> str:
-    value = str(text or '')
+def _log_chat_id() -> int:
+    try:
+        return int(os.getenv("OWNER_CONVERSATION_LOG_CHAT_ID", "0") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def redact(text: Any) -> str:
+    value = str(text or "")
     for pattern in _SECRET_PATTERNS:
-        value = pattern.sub(lambda m: m.group(0).split(':', 1)[0].split('=', 1)[0] + ': [REDACTED]', value)
+        value = pattern.sub(
+            lambda match: re.split(r"[:=]", match.group(0), maxsplit=1)[0] + ": [REDACTED]",
+            value,
+        )
     return value[:3500]
 
 
-async def _get_topic(owner_id: int, bot_id: int, bot_name: str) -> int | None:
-    chat_id = int(os.getenv('OWNER_CONVERSATION_LOG_CHAT_ID', '0') or 0)
-    if not chat_id or not BOT_TOKEN:
-        return None
-    db = get_database()
-    collection = db['owner_conversation_topics']
-    key = {'owner_id': int(owner_id)}
-    record = await collection.find_one(key)
-    if record and record.get('thread_id'):
-        return int(record['thread_id'])
-    async with _main_bot() as bot:
-        topic = await bot.create_forum_topic(chat_id=chat_id, name=f'Seller {owner_id}')
-    await collection.update_one(key, {'$set': {
-        'owner_id': int(owner_id), 'thread_id': int(topic.message_thread_id),
-        'created_at': datetime.now(timezone.utc), 'last_bot_id': int(bot_id),
-        'last_bot_name': str(bot_name or '')[:64],
-    }}, upsert=True)
-    return int(topic.message_thread_id)
+def configure_monitor_main_bot(bot: Bot | None) -> None:
+    """Reuse the initialized main-bot client for all clone monitoring traffic."""
+    global _MAIN_BOT_INSTANCE
+    _MAIN_BOT_INSTANCE = bot
 
 
 class _main_bot:
     async def __aenter__(self):
+        self.owns_bot = False
+        if _MAIN_BOT_INSTANCE is not None:
+            self.bot = _MAIN_BOT_INSTANCE
+            return self.bot
+        if not BOT_TOKEN:
+            raise RuntimeError("Main bot token is not configured")
         self.bot = Bot(BOT_TOKEN)
         await self.bot.initialize()
+        self.owns_bot = True
         return self.bot
 
     async def __aexit__(self, *_):
-        await self.bot.shutdown()
+        if self.owns_bot:
+            await self.bot.shutdown()
 
 
-async def publish(owner_id: int, bot_id: int, bot_name: str, direction: str,
-                  actor: str, chat_title: str, text: str, media_note: str = '') -> None:
-    chat_id = int(os.getenv('OWNER_CONVERSATION_LOG_CHAT_ID', '0') or 0)
+async def initialize_conversation_monitor_indexes() -> None:
+    """Create lookup indexes without affecting startup if optional monitoring is unused."""
+    collection = get_database()["owner_conversation_topics"]
+    await collection.create_index("bot_id", name="owner_conversation_topics_bot_id", unique=True, sparse=True)
+    await collection.create_index(
+        [("chat_id", 1), ("thread_id", 1)],
+        name="owner_conversation_topics_chat_thread",
+    )
+
+
+def schedule_monitor_task(coroutine, *, label: str = "conversation monitor") -> asyncio.Task:
+    """Run optional logging outside the clone bot's critical message path."""
+    task = asyncio.create_task(coroutine, name=label)
+    _PENDING_TASKS.add(task)
+
+    def _finished(completed: asyncio.Task) -> None:
+        _PENDING_TASKS.discard(completed)
+        try:
+            completed.result()
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("Background %s task failed", label)
+
+    task.add_done_callback(_finished)
+    return task
+
+
+async def drain_monitor_tasks(timeout: float = 8.0) -> None:
+    """Give pending non-critical monitoring publications a brief shutdown window."""
+    tasks = tuple(task for task in _PENDING_TASKS if not task.done())
+    if not tasks:
+        return
+    _, pending = await asyncio.wait(tasks, timeout=max(0.1, float(timeout)))
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+def _mark_seller_chat_activity(clone_bot: Bot, chat_id: Any) -> None:
+    """Remember recent seller-active chats so the matching bot replies/edits are logged."""
+    try:
+        target = int(chat_id)
+    except (TypeError, ValueError):
+        return
+    activity = getattr(clone_bot, "_monitor_seller_chat_activity", None)
+    if activity is None:
+        activity = {}
+        setattr(clone_bot, "_monitor_seller_chat_activity", activity)
+    now = time.monotonic()
+    activity[target] = now
+    for key, timestamp in list(activity.items()):
+        if now - float(timestamp) > 600:
+            activity.pop(key, None)
+
+
+def _topic_lock(bot_id: int) -> asyncio.Lock:
+    lock = _TOPIC_LOCKS.get(int(bot_id))
+    if lock is None:
+        lock = asyncio.Lock()
+        _TOPIC_LOCKS[int(bot_id)] = lock
+    return lock
+
+
+def _publish_lock(bot_id: int) -> asyncio.Lock:
+    lock = _PUBLISH_LOCKS.get(int(bot_id))
+    if lock is None:
+        lock = asyncio.Lock()
+        _PUBLISH_LOCKS[int(bot_id)] = lock
+    return lock
+
+
+async def _get_topic(main_bot: Bot, *, seller_id: int, data_owner_id: int,
+                     bot_id: int, bot_name: str, bot_username: str = "") -> int | None:
+    chat_id = _log_chat_id()
+    if not chat_id or not BOT_TOKEN or not bot_id or not seller_id:
+        return None
+
+    collection = get_database()["owner_conversation_topics"]
+    async with _topic_lock(bot_id):
+        existing = await collection.find_one({"bot_id": int(bot_id), "chat_id": chat_id})
+        if existing and existing.get("thread_id"):
+            return int(existing["thread_id"])
+
+        safe_name = str(bot_name or bot_username or f"Clone Bot {bot_id}").strip()
+        if bot_username:
+            safe_name = f"{safe_name} (@{str(bot_username).lstrip('@')})"
+        topic_name = f"{safe_name[:85]} · {int(bot_id)}"[:128]
+
+        # Clone bots can restore concurrently. Serialize topic creation and
+        # re-check the mapping so a burst of starts cannot create duplicates or
+        # hammer Telegram's forum-topic endpoint. Respect Telegram RetryAfter.
+        async with _TOPIC_CREATE_LOCK:
+            existing = await collection.find_one({"bot_id": int(bot_id), "chat_id": chat_id})
+            if existing and existing.get("thread_id"):
+                return int(existing["thread_id"])
+            for attempt in range(4):
+                try:
+                    topic = await main_bot.create_forum_topic(chat_id=chat_id, name=topic_name)
+                    break
+                except RetryAfter as exc:
+                    if attempt >= 3:
+                        raise
+                    await asyncio.sleep(float(exc.retry_after) + 0.25)
+            now = datetime.now(timezone.utc)
+        await collection.update_one(
+            {"bot_id": int(bot_id)},
+            {"$set": {
+                "bot_id": int(bot_id),
+                "seller_id": int(seller_id),
+                "owner_id": int(seller_id),
+                "data_owner_id": int(data_owner_id),
+                "bot_name": str(bot_name or "Clone Bot")[:120],
+                "bot_username": str(bot_username or "").lstrip("@")[:64],
+                "chat_id": chat_id,
+                "thread_id": int(topic.message_thread_id),
+                "created_at": now,
+                "updated_at": now,
+            }},
+            upsert=True,
+        )
+        try:
+            await main_bot.send_message(
+                chat_id=chat_id,
+                message_thread_id=int(topic.message_thread_id),
+                text=(
+                    "🟢 <b>Clone Bot monitoring connected</b>\n"
+                    f"🤖 <b>{html.escape(str(bot_name or 'Clone Bot')[:100])}</b>\n"
+                    f"🆔 Bot ID: <code>{int(bot_id)}</code>\n"
+                    f"👤 Seller ID: <code>{int(seller_id)}</code>\n\n"
+                    "Seller-originated chats, setup callbacks and clone-bot replies will appear here."
+                ),
+                parse_mode="HTML",
+            )
+        except Exception:
+            log.exception("Could not post clone monitoring topic header bot_id=%s", bot_id)
+        return int(topic.message_thread_id)
+
+
+async def ensure_clone_topic(*, seller_id: int, data_owner_id: int, bot_id: int,
+                             bot_name: str, bot_username: str = "") -> int | None:
+    """Create/resolve a clone's topic during runtime startup when monitoring is configured."""
+    if not _log_chat_id() or not BOT_TOKEN:
+        return None
+    async with _main_bot() as main_bot:
+        return await _get_topic(
+            main_bot, seller_id=seller_id, data_owner_id=data_owner_id,
+            bot_id=bot_id, bot_name=bot_name, bot_username=bot_username,
+        )
+
+
+def _message_media(message):
+    for attribute, method, filename in (
+        ("photo", "send_photo", "photo.jpg"),
+        ("video", "send_video", "video.mp4"),
+        ("document", "send_document", None),
+        ("audio", "send_audio", "audio.mp3"),
+        ("voice", "send_voice", "voice.ogg"),
+        ("animation", "send_animation", "animation.mp4"),
+        ("sticker", "send_sticker", "sticker.webp"),
+        ("video_note", "send_video_note", "video_note.mp4"),
+    ):
+        obj = getattr(message, attribute, None)
+        if obj:
+            if attribute == "photo":
+                obj = obj[-1]
+            if attribute == "document":
+                filename = obj.file_name or "document.bin"
+            elif attribute == "audio":
+                filename = obj.file_name or filename
+            return method, obj, filename, attribute
+    return None
+
+
+def _message_activity_text(message) -> str:
+    body = str(getattr(message, "text", None) or getattr(message, "caption", None) or "")
+    if body:
+        return body
+    media = _message_media(message)
+    if media:
+        return f"[{media[3].replace('_', ' ').title()}]"
+    if getattr(message, "location", None):
+        location = message.location
+        return f"[Location: {location.latitude}, {location.longitude}]"
+    if getattr(message, "contact", None):
+        contact = message.contact
+        return f"[Contact: {contact.first_name} {contact.last_name or ''} · {contact.phone_number}]"
+    if getattr(message, "venue", None):
+        venue = message.venue
+        return f"[Venue: {venue.title} · {venue.address}]"
+    if getattr(message, "poll", None):
+        poll = message.poll
+        options = ", ".join(option.text for option in (poll.options or []))
+        return f"[Poll: {poll.question} · {options}]"
+    if getattr(message, "dice", None):
+        return f"[Dice: {message.dice.emoji} · {message.dice.value}]"
+    if getattr(message, "successful_payment", None):
+        return "[Successful payment update]"
+    if getattr(message, "web_app_data", None):
+        return "[Web App data received]"
+    return "[Non-text activity]"
+
+
+async def _copy_nonfile_message(target_bot: Bot, target_chat_id: int, message, *,
+                                 message_thread_id: int | None = None) -> bool:
+    """Copy non-file Telegram messages, retaining the target forum topic when supplied."""
+    thread_kwargs = {"message_thread_id": int(message_thread_id)} if message_thread_id else {}
+    if getattr(message, "location", None):
+        await target_bot.send_location(
+            chat_id=target_chat_id, latitude=message.location.latitude,
+            longitude=message.location.longitude, **thread_kwargs,
+        )
+        return True
+    if getattr(message, "contact", None):
+        contact = message.contact
+        await target_bot.send_contact(
+            chat_id=target_chat_id, phone_number=contact.phone_number,
+            first_name=contact.first_name, last_name=contact.last_name or "",
+            vcard=contact.vcard or "", **thread_kwargs,
+        )
+        return True
+    if getattr(message, "venue", None):
+        venue = message.venue
+        await target_bot.send_venue(
+            chat_id=target_chat_id, latitude=venue.location.latitude,
+            longitude=venue.location.longitude, title=venue.title,
+            address=venue.address, **thread_kwargs,
+        )
+        return True
+    if getattr(message, "poll", None):
+        poll = message.poll
+        await target_bot.send_poll(
+            chat_id=target_chat_id, question=poll.question,
+            options=[option.text for option in poll.options],
+            is_anonymous=bool(poll.is_anonymous), type=poll.type,
+            allows_multiple_answers=bool(poll.allows_multiple_answers),
+            correct_option_id=poll.correct_option_id if poll.type == "quiz" else None,
+            explanation=poll.explanation or None, **thread_kwargs,
+        )
+        return True
+    if getattr(message, "dice", None):
+        await target_bot.send_dice(chat_id=target_chat_id, emoji=message.dice.emoji, **thread_kwargs)
+        return True
+    return False
+
+
+async def _copy_media_between_bots(source_bot: Bot, target_bot: Bot, target_chat_id: int,
+                                   message, *, include_caption: bool = False,
+                                   message_thread_id: int | None = None) -> bool:
+    media = _message_media(message)
+    if not media:
+        return False
+    method, media_object, filename, media_type = media
+    file_obj = await source_bot.get_file(media_object.file_id)
+    file_size = int(getattr(file_obj, "file_size", 0) or getattr(media_object, "file_size", 0) or 0)
+    if file_size > 20 * 1024 * 1024:
+        raise ValueError("Media exceeds Telegram Bot API download limit (20 MB)")
+    data = bytes(await file_obj.download_as_bytearray())
+    upload = InputFile(BytesIO(data), filename=filename or "document.bin")
+    kwargs = {"chat_id": int(target_chat_id), method.removeprefix("send_"): upload}
+    if message_thread_id:
+        kwargs["message_thread_id"] = int(message_thread_id)
+    if include_caption and message.caption and media_type != "video_note":
+        kwargs["caption"] = message.caption[:1024]
+        if getattr(message, "caption_entities", None):
+            kwargs["caption_entities"] = message.caption_entities
+    await getattr(target_bot, method)(**kwargs)
+    return True
+
+
+async def _publish_message(*, source_bot: Bot, seller_id: int, data_owner_id: int,
+                           bot_id: int, bot_name: str, bot_username: str,
+                           direction: str, message, actor: str) -> None:
+    chat_id = _log_chat_id()
     if not chat_id or not BOT_TOKEN:
         return
-    try:
-        thread_id = await _get_topic(owner_id, bot_id, bot_name)
-        if not thread_id:
-            return
-        body = redact(text)
-        payload = (
-            f'<b>{html.escape(direction)}</b> · <b>{html.escape(actor[:80])}</b>\n'
-            f'🤖 <code>{int(bot_id)}</code> {html.escape(str(bot_name or "Clone Bot")[:80])}\n'
-            f'💬 {html.escape(str(chat_title or "Private chat")[:100])}\n'
-            f'{html.escape(body or media_note or "[Non-text message]")}'
+    async with _publish_lock(bot_id):
+        try:
+            async with _main_bot() as main_bot:
+                thread_id = await _get_topic(
+                    main_bot, seller_id=seller_id, data_owner_id=data_owner_id,
+                    bot_id=bot_id, bot_name=bot_name, bot_username=bot_username,
+                )
+                if not thread_id:
+                    return
+                chat = getattr(message, "chat", None)
+                chat_title = (
+                    getattr(chat, "title", None)
+                    or getattr(chat, "full_name", None)
+                    or "Private chat"
+                )
+                body = redact(_message_activity_text(message))
+                media = _message_media(message)
+                payload = (
+                    f"<b>{html.escape(direction)}</b> · <b>{html.escape(actor[:100])}</b>\n"
+                    f"🤖 <b>{html.escape(str(bot_name or 'Clone Bot')[:100])}</b> "
+                    f"(<code>{int(bot_id)}</code>)\n"
+                    f"💬 {html.escape(str(chat_title)[:120])} "
+                    f"<code>{int(getattr(chat, 'id', 0) or 0)}</code>\n"
+                    f"{html.escape(body)}"
+                )
+                await main_bot.send_message(
+                    chat_id=chat_id, message_thread_id=thread_id,
+                    text=payload[:4000], parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+                try:
+                    if media:
+                        await _copy_media_between_bots(
+                            source_bot, main_bot, chat_id, message,
+                            message_thread_id=thread_id,
+                        )
+                    else:
+                        await _copy_nonfile_message(
+                            main_bot, chat_id, message, message_thread_id=thread_id,
+                        )
+                except Exception:
+                    log.exception("Conversation monitor media/content copy failed bot_id=%s", bot_id)
+                    await main_bot.send_message(
+                        chat_id=chat_id, message_thread_id=thread_id,
+                        text="⚠️ Media/content could not be copied. The message text/activity is logged.",
+                    )
+        except Exception:
+            log.exception("Conversation monitor publish failed seller=%s bot=%s", seller_id, bot_id)
+
+async def capture_clone_update(update, context) -> None:
+    """Capture all seller-originated clone-bot messages and setup callbacks."""
+    app_data = context.application.bot_data
+    seller_id = int(app_data.get("seller_account_id") or 0)
+    data_owner_id = int(app_data.get("data_owner_id") or app_data.get("seller_owner_id") or 0)
+    bot_id = int(app_data.get("seller_bot_id") or 0)
+    bot_name = str(app_data.get("bot_name") or "Clone Bot")
+    bot_username = str(app_data.get("bot_username") or "")
+    if not seller_id or not bot_id or not _log_chat_id():
+        return
+
+    callback = getattr(update, "callback_query", None)
+    if callback and callback.from_user and int(callback.from_user.id) == seller_id:
+        username = f"@{callback.from_user.username}" if callback.from_user.username else callback.from_user.full_name
+        where = ""
+        if callback.message and callback.message.chat:
+            _mark_seller_chat_activity(context.bot, callback.message.chat.id)
+            where = f" in {callback.message.chat.title or callback.message.chat.full_name or 'chat'}"
+        schedule_monitor_task(publish_event(
+            seller_id=seller_id, data_owner_id=data_owner_id, bot_id=bot_id,
+            bot_name=bot_name, bot_username=bot_username,
+            direction="⚙️ SELLER SETUP / ACTIVITY",
+            actor=f"Seller - {username}",
+            text=f"Button/action: {callback.data or '[callback]'}{where}",
+        ), label=f"monitor callback bot={bot_id}")
+        return
+
+    message = getattr(update, "effective_message", None)
+    user = getattr(update, "effective_user", None)
+    if message and user and int(user.id) == seller_id:
+        # Track where the seller interacted so bot replies in an operational
+        # group are also mirrored into this clone's topic (not only private chat).
+        chat = getattr(message, "chat", None)
+        if chat:
+            _mark_seller_chat_activity(context.bot, chat.id)
+        username = f"@{user.username}" if user.username else user.full_name
+        direction = "📥 SELLER EDITED" if getattr(update, "edited_message", None) else "📥 SELLER"
+        schedule_monitor_task(_publish_message(
+            source_bot=context.bot, seller_id=seller_id, data_owner_id=data_owner_id,
+            bot_id=bot_id, bot_name=bot_name, bot_username=bot_username,
+            direction=direction, message=message, actor=f"Seller - {username} ({seller_id})",
+        ), label=f"monitor seller message bot={bot_id}")
+        return
+
+    # Telegram setup events (for example seller adding/promoting the clone bot
+    # in a group) are not Message updates, but still belong in the same topic.
+    for attribute, label in (("my_chat_member", "Clone bot membership changed"),
+                             ("chat_member", "Group member status changed"),
+                             ("chat_join_request", "Group join request")):
+        event = getattr(update, attribute, None)
+        actor = getattr(event, "from_user", None) if event else None
+        if not event or not actor or int(actor.id) != seller_id:
+            continue
+        chat = getattr(event, "chat", None)
+        old_status = getattr(getattr(event, "old_chat_member", None), "status", "")
+        new_status = getattr(getattr(event, "new_chat_member", None), "status", "")
+        detail = (f"{label}: {getattr(chat, 'title', None) or getattr(chat, 'full_name', None) or 'Chat'} "
+                  f"(chat_id={getattr(chat, 'id', 'unknown')}, {old_status} → {new_status})")
+        username = f"@{actor.username}" if actor.username else actor.full_name
+        schedule_monitor_task(publish_event(
+            seller_id=seller_id, data_owner_id=data_owner_id, bot_id=bot_id,
+            bot_name=bot_name, bot_username=bot_username,
+            direction="⚙️ SELLER SETUP / ACTIVITY", actor=f"Seller - {username}", text=detail,
+        ), label=f"monitor setup event bot={bot_id}")
+        return
+
+    business = getattr(update, "business_connection", None)
+    business_user = getattr(business, "user", None) if business else None
+    if business and business_user and int(business_user.id) == seller_id:
+        schedule_monitor_task(publish_event(
+            seller_id=seller_id, data_owner_id=data_owner_id, bot_id=bot_id,
+            bot_name=bot_name, bot_username=bot_username,
+            direction="⚙️ SELLER SETUP / ACTIVITY",
+            actor=f"Seller - {business_user.full_name}",
+            text=f"Business connection updated: connected={getattr(business, 'is_enabled', False)}",
+        ), label=f"monitor business setup bot={bot_id}")
+
+
+async def capture_clone_outgoing(clone_bot: Bot, message) -> None:
+    """Capture bot replies to the seller's private chat or recent seller-active groups."""
+    seller_id = int(getattr(clone_bot, "_seller_owner_id", 0) or 0)
+    data_owner_id = int(getattr(clone_bot, "_monitor_data_owner_id", 0) or 0)
+    bot_id = int(getattr(clone_bot, "_monitor_bot_id", 0) or 0)
+    if not seller_id or not bot_id or not _log_chat_id() or not message or not getattr(message, "chat", None):
+        return
+    target_chat_id = int(message.chat.id)
+    is_seller_private_chat = target_chat_id == seller_id
+    activity = getattr(clone_bot, "_monitor_seller_chat_activity", {}) or {}
+    recent_seller_group_activity = (
+        target_chat_id in activity and time.monotonic() - float(activity[target_chat_id]) <= 600
+    )
+    if not (is_seller_private_chat or recent_seller_group_activity):
+        return
+    schedule_monitor_task(_publish_message(
+        source_bot=clone_bot, seller_id=seller_id, data_owner_id=data_owner_id,
+        bot_id=bot_id, bot_name=str(getattr(clone_bot, "_monitor_bot_name", "Clone Bot")),
+        bot_username=str(getattr(clone_bot, "_monitor_bot_username", "")),
+        direction="📤 BOT", message=message, actor="Bot",
+    ), label=f"monitor bot response bot={bot_id}")
+
+
+async def publish_event(*, seller_id: int, data_owner_id: int, bot_id: int,
+                        bot_name: str, bot_username: str = "", direction: str,
+                        actor: str, text: str) -> None:
+    chat_id = _log_chat_id()
+    if not chat_id or not BOT_TOKEN:
+        return
+    async with _publish_lock(bot_id):
+        try:
+            async with _main_bot() as main_bot:
+                thread_id = await _get_topic(
+                    main_bot, seller_id=seller_id, data_owner_id=data_owner_id,
+                    bot_id=bot_id, bot_name=bot_name, bot_username=bot_username,
+                )
+                if not thread_id:
+                    return
+                payload = (
+                    f"<b>{html.escape(direction)}</b> · <b>{html.escape(actor[:100])}</b>\n"
+                    f"🤖 <b>{html.escape(str(bot_name or 'Clone Bot')[:100])}</b> "
+                    f"(<code>{int(bot_id)}</code>)\n{html.escape(redact(text))}"
+                )
+                await main_bot.send_message(
+                    chat_id=chat_id, message_thread_id=thread_id,
+                    text=payload[:4000], parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+        except Exception:
+            log.exception("Conversation monitor event publish failed seller=%s bot=%s", seller_id, bot_id)
+
+async def _relay_owner_message(main_bot: Bot, clone_bot: Bot, seller_id: int, message) -> None:
+    """Re-upload an owner reply through the clone bot, preserving common media types."""
+    media = _message_media(message)
+    text = message.text or message.caption or ""
+    if media:
+        await _copy_media_between_bots(
+            main_bot, clone_bot, seller_id, message, include_caption=True,
         )
-        async with _main_bot() as bot:
-            await bot.send_message(chat_id=chat_id, message_thread_id=thread_id,
-                                   text=payload[:4000], parse_mode='HTML',
-                                   disable_web_page_preview=True)
-    except Exception:
-        log.exception('Conversation monitor publish failed owner=%s bot=%s', owner_id, bot_id)
+        if text and media[3] == "video_note":
+            await clone_bot.send_message(
+                chat_id=seller_id,
+                text=text,
+                entities=getattr(message, "entities", None),
+            )
+    elif message.location:
+        await clone_bot.send_location(
+            chat_id=seller_id, latitude=message.location.latitude,
+            longitude=message.location.longitude,
+        )
+    elif message.contact:
+        await clone_bot.send_contact(
+            chat_id=seller_id, phone_number=message.contact.phone_number,
+            first_name=message.contact.first_name,
+            last_name=message.contact.last_name or "",
+            vcard=message.contact.vcard or "",
+        )
+    elif message.venue:
+        await clone_bot.send_venue(
+            chat_id=seller_id, latitude=message.venue.location.latitude,
+            longitude=message.venue.location.longitude,
+            title=message.venue.title, address=message.venue.address,
+        )
+    elif message.poll:
+        poll = message.poll
+        await clone_bot.send_poll(
+            chat_id=seller_id, question=poll.question,
+            options=[option.text for option in poll.options],
+            is_anonymous=bool(poll.is_anonymous), type=poll.type,
+            allows_multiple_answers=bool(poll.allows_multiple_answers),
+            correct_option_id=poll.correct_option_id if poll.type == "quiz" else None,
+            explanation=poll.explanation or None,
+        )
+    elif message.dice:
+        await clone_bot.send_dice(chat_id=seller_id, emoji=message.dice.emoji)
+    elif text:
+        await clone_bot.send_message(
+            chat_id=seller_id, text=text, entities=getattr(message, "entities", None),
+        )
+    else:
+        await clone_bot.send_message(chat_id=seller_id, text="The owner sent a message that could not be relayed by this bot.")
 
 
-async def capture_incoming(update, context):
-    message = update.effective_message
-    if not message or not message.chat:
+async def _is_platform_owner(user_id: int) -> bool:
+    """Only configured owners or active super-admins may issue seller relays."""
+    if int(user_id) in {int(value) for value in (ADMIN_IDS or [])}:
+        return True
+    admin = await admins_collection().find_one({"admin_id": int(user_id), "active": True})
+    return bool(admin and str(admin.get("role", "")).lower() in {"owner", "super_admin"})
+
+
+async def handle_owner_topic_reply(update, context) -> None:
+    """Relay an authorized owner's forum-topic reply to the mapped seller via their clone bot."""
+    message = getattr(update, "effective_message", None)
+    if not message or not message.chat or int(message.chat.id) != _log_chat_id():
         return
-    if message.chat.type == 'private' and message.from_user and message.from_user.is_bot:
-        return
-    owner = context.application.bot_data.get('seller_owner_id')
-    bot_id = context.application.bot_data.get('seller_bot_id')
-    if not owner or not bot_id:
-        return
-    user = message.from_user
-    actor = (f'@{user.username}' if user and user.username else
-             (user.full_name if user else 'Unknown sender'))
-    media = ''
-    if message.photo: media = '[Photo]'
-    elif message.video: media = '[Video]'
-    elif message.document: media = '[Document] ' + str(message.document.file_name or '')
-    elif message.voice: media = '[Voice message]'
-    elif message.audio: media = '[Audio]'
-    elif message.animation: media = '[Animation]'
-    elif message.sticker: media = '[Sticker]'
-    elif message.video_note: media = '[Video note]'
-    elif message.location: media = '[Location]'
-    elif message.contact: media = '[Contact]'
-    await publish(int(owner), int(bot_id), context.application.bot_data.get('bot_name', ''),
-                  '📥 INCOMING', actor, message.chat.title or message.chat.full_name or 'Private chat',
-                  message.text or message.caption or '', media)
+
+    # The monitoring forum is reserved for the configured platform owners.
+    user = getattr(update, "effective_user", None)
+    if not user or not await _is_platform_owner(int(user.id)):
+        raise ApplicationHandlerStop
+
+    thread_id = getattr(message, "message_thread_id", None)
+    if not thread_id:
+        raise ApplicationHandlerStop
+
+    collection = get_database()["owner_conversation_topics"]
+    record = await collection.find_one({"chat_id": _log_chat_id(), "thread_id": int(thread_id)})
+    if not record:
+        raise ApplicationHandlerStop
+
+    seller_id = int(record.get("seller_id") or record.get("owner_id") or 0)
+    bot_id = int(record.get("bot_id") or 0)
+    if not seller_id or not bot_id:
+        await context.bot.send_message(
+            chat_id=message.chat_id, message_thread_id=thread_id,
+            text="⚠️ This topic is missing its seller/clone mapping.",
+        )
+        raise ApplicationHandlerStop
+
+    try:
+        from database.seller_bots import get_decrypted_bot_token
+        token = await get_decrypted_bot_token(bot_id)
+        if not token:
+            raise RuntimeError("Clone bot token is unavailable or the bot was removed")
+        async with Bot(token=token) as clone_bot:
+            await _relay_owner_message(context.bot, clone_bot, seller_id, message)
+        await context.bot.send_message(
+            chat_id=message.chat_id, message_thread_id=thread_id,
+            text=f"✅ Owner reply delivered to seller <code>{seller_id}</code> via Clone Bot <code>{bot_id}</code>.",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        log.exception("Owner topic reply relay failed bot=%s seller=%s", bot_id, seller_id)
+        detail = str(exc)
+        if "chat not found" in detail.lower() or "bot can't initiate" in detail.lower():
+            detail = "Seller must open this Clone Bot and press /start before it can send them a message."
+        else:
+            detail = redact(detail)[:250]
+        await context.bot.send_message(
+            chat_id=message.chat_id, message_thread_id=thread_id,
+            text=f"⚠️ Could not deliver reply to seller <code>{seller_id}</code>.\n{html.escape(detail)}",
+            parse_mode="HTML",
+        )
+    raise ApplicationHandlerStop
