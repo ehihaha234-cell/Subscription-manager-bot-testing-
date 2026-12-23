@@ -26,6 +26,7 @@ from database.payment_gateways import (
     save_gateway_config,
     get_gateway_transaction,
     list_pending_payu_transactions,
+    list_pending_gram_transactions,
     get_transaction_by_gateway_order,
     mark_transaction_failed,
     mark_transaction_fulfilled,
@@ -511,6 +512,127 @@ async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
     return processed
 
 
+GRAM_API_BASE = "https://gateway.anujbots.in"
+
+
+async def _gram_request(path: str, params: dict) -> tuple[int, dict]:
+    try:
+        return await _request_with_status("GET", f"{GRAM_API_BASE}/{path}", params=params)
+    except Exception as exc:
+        raise GatewayError(f"Gram API request failed ({type(exc).__name__})") from None
+
+
+async def _create_gram(tx: dict, settings: dict) -> dict:
+    api_key = str(settings.get("api_key") or "").strip()
+    if not api_key:
+        raise GatewayError("Gram API Key is missing")
+    if str(tx.get("currency") or "INR").upper() != "INR":
+        raise GatewayError("Gram UPI supports INR payments only")
+    amount = float(tx.get("amount") or 0)
+    if amount <= 0:
+        raise GatewayError("Payment amount must be greater than zero")
+    meta = tx.get("metadata") or {}
+    params = {"api_key": api_key, "amount": f"{amount:.2f}"}
+    if meta.get("customer_name"):
+        params["customer_name"] = str(meta["customer_name"])[:80]
+    if meta.get("phone"):
+        params["customer_phone"] = str(meta["phone"])[-15:]
+    params["note"] = str(meta.get("description") or tx.get("purpose") or "Subscription payment")[:200]
+    status, data = await _gram_request("autoqr.php", params)
+    if status >= 400 or not isinstance(data, dict) or data.get("status") != "success":
+        # Never include request URL or API key in logs/errors.
+        raise GatewayError(f"Gram QR creation failed: {str(data.get('message') or data.get('error') or f'HTTP {status}')[:250]}")
+    details = data.get("data") or {}
+    order_id = str(details.get("order_id") or "").strip()
+    qr_url = str(details.get("qr_url") or "").strip()
+    if not order_id or not qr_url or not qr_url.startswith("https://gateway.anujbots.in/"):
+        raise GatewayError("Gram returned an invalid order ID or QR image URL")
+    returned_amount = details.get("amount")
+    if not _amount_matches(returned_amount, amount):
+        raise GatewayError("Gram returned an amount that does not match this order")
+    safe_response = {k: v for k, v in details.items() if k not in {"api_key", "key", "secret"}}
+    return {
+        "gateway_order_id": order_id,
+        "gram_order_id": order_id,
+        "checkout_url": str(details.get("payment_url") or qr_url),
+        "qr_image_url": qr_url,
+        "gram_expires_at": details.get("expires_at_ist"),
+        "gram_valid_seconds": int(details.get("valid_seconds") or 300),
+        "gateway_mode": "test" if api_key.startswith("test_") else "live",
+        "gateway_response": safe_response,
+        "status": "pending",
+        "next_gateway_recovery_at": datetime.now(timezone.utc) + timedelta(seconds=5),
+    }
+
+
+async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str]:
+    tx = await get_gateway_transaction(transaction_id)
+    if not tx or tx.get("gateway") != "gram":
+        raise GatewayError("Gram transaction not found")
+    if tx.get("status") == "fulfilled" or tx.get("fulfilled_at") is not None:
+        return True, "already processed"
+    cfg = await get_gateway_config(tx["scope"], tx["owner_id"], decrypt=True)
+    settings = (cfg.get("gateways") or {}).get("gram") or {}
+    api_key = str(settings.get("api_key") or "").strip()
+    order_id = str(tx.get("gram_order_id") or tx.get("gateway_order_id") or "")
+    if not api_key or not order_id:
+        raise GatewayError("Gram API Key or Order ID is missing")
+    status, data = await _gram_request("autoverify.php", {"api_key": api_key, "order_id": order_id})
+    if status >= 400 or not isinstance(data, dict):
+        raise GatewayError(f"Gram verification request failed (HTTP {status})")
+    details = data.get("data") or {}
+    state = str(details.get("status") or "").upper()
+    if state == "PENDING":
+        await update_gateway_transaction(
+            transaction_id, status="pending",
+            next_gateway_recovery_at=datetime.now(timezone.utc) + timedelta(seconds=5),
+            last_gateway_verification={"status": state, "message": str(data.get("message") or "")[:200]},
+        )
+        return False, "pending"
+    if state == "EXPIRED":
+        await mark_transaction_expired(transaction_id)
+        return False, "expired"
+    if state != "PAID" or not data.get("status"):
+        code = str(details.get("code") or "")
+        if code == "SUBSCRIPTION_EXPIRED":
+            await mark_transaction_failed(transaction_id, "Gram API subscription expired")
+            return False, "Gram API subscription expired"
+        raise GatewayError(f"Gram payment is not verified: {str(data.get('message') or state or 'unknown status')[:180]}")
+    if not _amount_matches(details.get("amount"), tx.get("amount")):
+        raise GatewayError("Gram verified amount does not match the transaction")
+    payment_id = str(details.get("utr") or order_id)
+    verification = {k: v for k, v in details.items() if k not in {"api_key", "key", "secret"}}
+    await update_gateway_transaction(
+        transaction_id, status="paid", gateway_payment_id=payment_id,
+        server_verification=verification, paid_at=datetime.now(timezone.utc),
+    )
+    work = await claim_transaction_fulfillment(transaction_id)
+    if not work:
+        current = await get_gateway_transaction(transaction_id)
+        return bool(current and current.get("status") == "fulfilled"), "already processed"
+    try:
+        await fulfill_transaction(work)
+    except Exception as exc:
+        await mark_transaction_fulfillment_retry(transaction_id, str(exc))
+        raise
+    return True, "processed"
+
+
+async def poll_gram_pending_transactions_job(batch_size: int = 100) -> int:
+    transactions = await list_pending_gram_transactions(batch_size)
+    processed = 0
+    for tx in transactions:
+        transaction_id = str(tx.get("transaction_id") or "")
+        if not transaction_id:
+            continue
+        try:
+            verified, _ = await verify_and_fulfill_gram_status(transaction_id)
+            processed += int(bool(verified))
+        except Exception as exc:
+            logger.warning("Gram status check failed transaction_id=%s error_type=%s", transaction_id, type(exc).__name__)
+    return processed
+
+
 async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> dict:
     """Validate stored credentials without creating or charging a payment."""
     cfg = await get_gateway_config(scope, owner_id, decrypt=True)
@@ -534,6 +656,12 @@ async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> di
             raise GatewayError("PayU Merchant ID is missing")
         await _payu_access_token(settings, mode)
         return {"ok": True, "gateway": gateway, "mode": mode, "credentials_verified": True}
+    if gateway == "gram":
+        if not str(settings.get("api_key") or "").strip():
+            raise GatewayError("Gram API Key is missing")
+        # Gram documents no non-transactional credential probe endpoint. Do not
+        # create a live QR/order just to test; the first checkout verifies the key.
+        return {"ok": True, "gateway": gateway, "mode": "test" if str(settings["api_key"]).startswith("test_") else "live", "credentials_verified": False}
     if gateway == "cashfree":
         # A missing test order should return 404 when authentication is valid.
         # Authentication failures return 401/403, so no real payment/order is created.
@@ -561,6 +689,8 @@ async def create_checkout(transaction: dict) -> dict:
         result = await _create_cashfree(transaction, settings)
     elif gateway == "payu":
         result = await _create_payu(transaction, settings)
+    elif gateway == "gram":
+        result = await _create_gram(transaction, settings)
     elif gateway == "phonepe":
         result = await _create_phonepe(transaction, settings)
     elif gateway == "paytm":
