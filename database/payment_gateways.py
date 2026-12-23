@@ -19,7 +19,7 @@ SECRET_FIELDS = {
     "razorpay": {"key_secret", "webhook_secret"},
     "cashfree": {"client_secret"},
     "payu": {"client_secret"},
-    "gram": {"api_key"},
+    "gram": {"api_key", "webhook_secret"},
 }
 REQUIRED_FIELDS = {
     "razorpay": ("key_id", "key_secret", "webhook_secret"),
