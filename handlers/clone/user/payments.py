@@ -239,16 +239,21 @@ async def handle(self, update, context, q, owner, action):
                         f"Order: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
                         "📱 Scan this QR with any UPI app.\n"
                         f"⏳ QR is valid for about {remaining} minutes.\n"
-                        "✅ Payment is checked automatically every 5 seconds.\n"
+                        "✅ Payment is verified automatically by Gram webhook; 5-second backup checks are active.\n"
                         "No UTR or screenshot is required."
                     )
                     try:
                         await q.message.delete()
                     except TelegramError:
                         pass
+                    gram_rows = []
+                    payment_page = str(checkout.get('checkout_url') or '').strip()
+                    if payment_page.startswith('https://gateway.anujbots.in/'):
+                        gram_rows.append([InlineKeyboardButton('📲 Open Payment Page', url=payment_page)])
+                    gram_rows.append([InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')])
                     sent = await context.bot.send_photo(
                         chat_id=q.message.chat_id, photo=qr_url, caption=qr_text,
-                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')]]),
+                        reply_markup=InlineKeyboardMarkup(gram_rows),
                         **_business_send_kwargs(q),
                     )
                     await update_gateway_transaction(
@@ -504,16 +509,21 @@ async def handle(self, update, context, q, owner, action):
                     f"Order: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
                     "📱 Scan this QR with any UPI app.\n"
                     f"⏳ QR is valid for about {remaining} minutes.\n"
-                    "✅ Payment is checked automatically every 5 seconds.\n"
+                    "✅ Payment is verified automatically by Gram webhook; 5-second backup checks are active.\n"
                     "No UTR or screenshot is required."
                 )
                 try:
                     await q.message.delete()
                 except TelegramError:
                     pass
+                gram_rows = []
+                payment_page = str(checkout.get('checkout_url') or '').strip()
+                if payment_page.startswith('https://gateway.anujbots.in/'):
+                    gram_rows.append([InlineKeyboardButton('📲 Open Payment Page', url=payment_page)])
+                gram_rows.append([InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')])
                 sent = await context.bot.send_photo(
                     chat_id=q.message.chat_id, photo=qr_url, caption=text,
-                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')]]),
+                    reply_markup=InlineKeyboardMarkup(gram_rows),
                     **_business_send_kwargs(q),
                 )
                 await update_gateway_transaction(
