@@ -53,6 +53,8 @@ from database.seller_bots import get_decrypted_bot_token, get_bots, get_bot_by_d
 from database.platform_features import create_invoice, audit
 
 
+from config import BOT_TOKEN
+
 logger = logging.getLogger(__name__)
 
 
@@ -669,39 +671,26 @@ async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
         user_id = int(tx.get("payer_user_id") or 0)
         chat_id = int(tx.get("payment_message_chat_id") or user_id)
         message_id = int(tx.get("payment_message_id") or 0)
-        bot_id = int((tx.get("metadata") or {}).get("bot_id") or 0)
+        meta = tx.get("metadata") or {}
+        bot_id = int(tx.get("payment_bot_id") or meta.get("bot_id") or 0)
         if not chat_id or not message_id:
             continue
 
-        data_owner_id = int((tx.get("metadata") or {}).get("data_owner_id") or owner_id)
+        data_owner_id = int(meta.get("data_owner_id") or owner_id)
         running = bot_manager.get_running(data_owner_id) or (bot_manager.get_running(bot_id) if bot_id else None)
         owned_bot = None
         bot = running.application.bot if running else None
         if bot is None:
             try:
-                # QR screens for seller/clone purchases may not carry an explicit
-                # bot_id. Resolve the bot from the saved data-owner record.
-                if bot_id:
-                    token = await get_decrypted_bot_token(bot_id)
-                else:
-                    token = ""
-                if not token:
-                    record = await get_bot_by_data_owner_id(data_owner_id)
-                    if record:
-                        resolved_bot_id = int(record.get("bot_id") or 0)
-                        if resolved_bot_id:
-                            started = await bot_manager.start_bot(resolved_bot_id)
-                            running = (
-                                bot_manager.get_running(data_owner_id)
-                                or bot_manager.get_running(resolved_bot_id)
-                            ) if started else None
-                            bot = running.application.bot if running else None
-                if bot is None and token:
+                # Seller/owner dashboard payments are sent by the main SaaS bot,
+                # while clone payments use their encrypted clone token.
+                token = await get_decrypted_bot_token(bot_id) if bot_id else str(BOT_TOKEN or "").strip()
+                if token:
                     owned_bot = Bot(token)
                     await owned_bot.initialize()
                     bot = owned_bot
             except Exception:
-                logger.exception("Could not resolve bot for Gram QR screen transaction_id=%s", transaction_id)
+                logger.exception("Could not initialize bot for Gram QR screen transaction_id=%s", transaction_id)
         if bot is None:
             continue
 
