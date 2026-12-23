@@ -18,6 +18,7 @@ from services.payment_gateways import (
     cleanup_razorpay_qr_pool_job,
     poll_payu_pending_transactions_job,
     poll_gram_pending_transactions_job,
+    update_gram_payment_screens_job,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,6 +144,7 @@ def _register_core_jobs() -> None:
     _remember_job(func=cleanup_razorpay_qr_pool_job, trigger="interval", minutes=1, job_id="razorpay_qr_pool_cleanup", replace_existing=True)
     _remember_job(func=poll_payu_pending_transactions_job, trigger="interval", seconds=30, job_id="payu_payment_status_polling", replace_existing=True)
     _remember_job(func=poll_gram_pending_transactions_job, trigger="interval", seconds=5, job_id="gram_payment_status_polling", replace_existing=True)
+    _remember_job(func=update_gram_payment_screens_job, trigger="interval", seconds=1, job_id="gram_qr_countdown_refresh", replace_existing=True)
     _restore_registered_jobs()
 
 
