@@ -679,13 +679,29 @@ async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
         bot = running.application.bot if running else None
         if bot is None:
             try:
-                token = await get_decrypted_bot_token(bot_id)
-                if token:
+                # QR screens for seller/clone purchases may not carry an explicit
+                # bot_id. Resolve the bot from the saved data-owner record.
+                if bot_id:
+                    token = await get_decrypted_bot_token(bot_id)
+                else:
+                    token = ""
+                if not token:
+                    record = await get_bot_by_data_owner_id(data_owner_id)
+                    if record:
+                        resolved_bot_id = int(record.get("bot_id") or 0)
+                        if resolved_bot_id:
+                            started = await bot_manager.start_bot(resolved_bot_id)
+                            running = (
+                                bot_manager.get_running(data_owner_id)
+                                or bot_manager.get_running(resolved_bot_id)
+                            ) if started else None
+                            bot = running.application.bot if running else None
+                if bot is None and token:
                     owned_bot = Bot(token)
                     await owned_bot.initialize()
                     bot = owned_bot
             except Exception:
-                logger.exception("Could not initialize bot for Gram QR screen transaction_id=%s", transaction_id)
+                logger.exception("Could not resolve bot for Gram QR screen transaction_id=%s", transaction_id)
         if bot is None:
             continue
 
@@ -764,10 +780,6 @@ async def poll_gram_pending_transactions_job(batch_size: int = 100) -> int:
             processed += int(bool(verified))
         except Exception as exc:
             logger.warning("Gram status check failed transaction_id=%s error_type=%s", transaction_id, type(exc).__name__)
-    try:
-        await update_gram_payment_screens_job(batch_size=batch_size * 2)
-    except Exception:
-        logger.exception("Gram QR screen update job failed")
     return processed
 
 
