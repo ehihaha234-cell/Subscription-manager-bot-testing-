@@ -266,6 +266,18 @@ async def list_pending_gram_transactions(limit: int = 100) -> list[dict]:
     return await cursor.to_list(length=safe_limit)
 
 
+async def list_active_gram_payment_screens(limit: int = 200) -> list[dict]:
+    """Return Gram QR screens that still need a countdown/expiry UI update."""
+    safe_limit = max(1, min(int(limit), 500))
+    cursor = _transactions().find({
+        "gateway": "gram",
+        "status": {"$in": ["created", "pending", "initiated"]},
+        "gram_expires_at_utc": {"$exists": True},
+        "payment_message_id": {"$exists": True, "$nin": [None, 0]},
+    }).sort("gram_expires_at_utc", 1).limit(safe_limit)
+    return await cursor.to_list(length=safe_limit)
+
+
 async def list_pending_payu_transactions(limit: int = 100) -> list[dict]:
     """Return PayU Payment Link transactions that still need server-side polling."""
     safe_limit = max(1, min(int(limit), 500))
@@ -296,7 +308,7 @@ async def get_transaction_by_gateway_payment(gateway: str, gateway_payment_id: s
 async def claim_transaction_success(transaction_id: str, gateway_payment_id: str, raw_event: dict | None = None) -> dict | None:
     now = datetime.now(timezone.utc)
     return await _transactions().find_one_and_update(
-        {"transaction_id": transaction_id, "status": {"$nin": ["paid", "fulfilled"]}},
+        {"transaction_id": transaction_id, "status": {"$nin": ["paid", "fulfilled", "expired", "cancelled", "failed"]}},
         {"$set": {"status": "paid", "gateway_payment_id": str(gateway_payment_id or ""), "paid_at": now, "raw_success": raw_event or {}, "updated_at": now}},
         return_document=ReturnDocument.AFTER,
     )
@@ -676,6 +688,25 @@ async def mark_transaction_expired(transaction_id: str) -> dict | None:
             },
             "$unset": {"next_gateway_recovery_at": ""},
         },
+        return_document=ReturnDocument.AFTER,
+    )
+
+
+async def mark_gram_transaction_expired(transaction_id: str) -> dict | None:
+    now = datetime.now(timezone.utc)
+    return await _transactions().find_one_and_update(
+        {
+            "transaction_id": str(transaction_id),
+            "gateway": "gram",
+            "status": {"$in": ["created", "pending", "verification_pending"]},
+            "fulfilled_at": {"$exists": False},
+        },
+        {"$set": {
+            "status": "expired",
+            "expired_at": now,
+            "failure_reason": "Gram UPI QR expired before payment",
+            "updated_at": now,
+        }, "$unset": {"next_gateway_recovery_at": ""}},
         return_document=ReturnDocument.AFTER,
     )
 
