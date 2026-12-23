@@ -134,6 +134,8 @@ def _gateway_keyboard(scope: str, gateway: str, enabled: bool, mode: str = "live
         next_mode = "live" if selected_mode == "test" else "test"
         mode_label = "TEST / SANDBOX" if selected_mode == "test" else "LIVE"
         rows.append([InlineKeyboardButton(f"🧪 Mode: {mode_label} (tap to switch)", callback_data=f"pgcfg_{scope}_{gateway}_mode_{next_mode}")])
+    if gateway == "gram":
+        rows.append([InlineKeyboardButton("🔐 Set Webhook Signing Secret", callback_data=f"pgcfg_{scope}_gram_field_webhook_secret")])
     if gateway == "razorpay":
         rows += [
             [InlineKeyboardButton("🔐 Set Webhook Secret", callback_data=f"pgcfg_{scope}_razorpay_field_webhook_secret")],
@@ -146,7 +148,7 @@ def _gateway_keyboard(scope: str, gateway: str, enabled: bool, mode: str = "live
     return _kb(rows)
 
 
-def _gateway_header(scope: str, gateway: str, gcfg: dict) -> str:
+def _gateway_header(scope: str, gateway: str, gcfg: dict, owner_id: int = 0) -> str:
     if gateway == "razorpay":
         credential_lines = (
             f"Key ID: {_masked(gcfg.get('key_id'))}\n"
@@ -158,7 +160,9 @@ def _gateway_header(scope: str, gateway: str, gcfg: dict) -> str:
         credential_lines = (
             f"API Key: {'Added ✅' if gcfg.get('api_key') else 'Not added ❌'}\n"
             f"Environment: {'TEST / SANDBOX' if str(gcfg.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
-            "Verification: Automatic server-side polling (5 seconds)"
+            f"Webhook URL: {PUBLIC_BASE_URL + '/webhooks/gram/' + scope + '/' + str(owner_id) if PUBLIC_BASE_URL else 'PUBLIC_BASE_URL not configured'}\n"
+            f"Webhook Signing Secret: {'Added ✅' if gcfg.get('webhook_secret') else 'Not added ❌'}\n"
+            "Verification: Instant webhook + 5-second backup polling"
         )
     elif gateway == "payu":
         credential_lines = (
@@ -250,7 +254,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not suffix:
         await q.edit_message_text(
-            _gateway_header(scope, gateway, gcfg),
+            _gateway_header(scope, gateway, gcfg, owner_id),
             reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live")),
         )
         return
@@ -263,7 +267,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         cfg = await save_gateway_config(scope, owner_id, gateway, {"enabled": enable})
         gcfg = (cfg.get("gateways") or {}).get(gateway) or {}
-        await q.edit_message_text(_gateway_header(scope, gateway, gcfg), reply_markup=_gateway_keyboard(scope, gateway, enable, str(gcfg.get("mode") or "live")))
+        await q.edit_message_text(_gateway_header(scope, gateway, gcfg, owner_id), reply_markup=_gateway_keyboard(scope, gateway, enable, str(gcfg.get("mode") or "live")))
         return
 
     if suffix.startswith("mode_") and gateway in {"cashfree", "payu"}:
@@ -273,7 +277,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         cfg = await save_gateway_config(scope, owner_id, gateway, {"mode": requested_mode})
         gcfg = (cfg.get("gateways") or {}).get(gateway) or {}
-        await q.edit_message_text(_gateway_header(scope, gateway, gcfg), reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live")))
+        await q.edit_message_text(_gateway_header(scope, gateway, gcfg, owner_id), reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live")))
         return
 
     if gateway == "razorpay" and suffix == "webhook":
@@ -354,7 +358,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "razorpay": {"key_id", "key_secret", "webhook_secret"},
             "cashfree": {"client_id", "client_secret"},
             "payu": {"client_id", "client_secret", "merchant_id"},
-            "gram": {"api_key"},
+            "gram": {"api_key", "webhook_secret"},
         }
         if field not in allowed.get(gateway, set()):
             return
@@ -368,10 +372,12 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "client_id": "PayU Client ID",
             "client_secret": "PayU Client Secret",
             "api_key": "Gram UPI API Key",
+            "webhook_secret": "Gram Webhook Signing Secret",
         }
         context.user_data["pgcfg_wait"] = {"scope": scope, "owner_id": owner_id, "gateway": gateway, "field": field}
+        field_label = "Gram Webhook Signing Secret" if gateway == "gram" and field == "webhook_secret" else labels[field]
         await q.edit_message_text(
-            f"Send {labels[field]} in one message.\n\nFor security, your message will be deleted after saving.",
+            f"Send {field_label} in one message.\n\nFor security, your message will be deleted after saving.",
             reply_markup=_kb([[InlineKeyboardButton("⬅ Back", callback_data=f"pgcfg_{scope}_{gateway}")]]),
         )
         return
@@ -415,7 +421,7 @@ async def gateway_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         gcfg = (cfg.get("gateways") or {}).get(gateway) or {}
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
-            text=_gateway_header(state["scope"], gateway, gcfg),
+            text=_gateway_header(state["scope"], gateway, gcfg, int(state["owner_id"])),
             reply_markup=_gateway_keyboard(state["scope"], gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live")),
         )
     except Exception as exc:
@@ -451,6 +457,25 @@ async def seller_plan_gateway_callback(update: Update, context: ContextTypes.DEF
         await q.edit_message_text(f"❌ Gateway error: {exc}", reply_markup=_kb([[InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")]]))
         return
     url = checkout.get("checkout_url")
+    if gateway == "gram":
+        qr_url = str(checkout.get("qr_image_url") or "")
+        if not qr_url:
+            await q.edit_message_text("❌ Gram QR image was not returned.", reply_markup=_kb([[InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")]]))
+            return
+        rows = []
+        if str(url or "").startswith("https://gateway.anujbots.in/"):
+            rows.append([InlineKeyboardButton("📲 Open Payment Page", url=url)])
+        rows.append([InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")])
+        try:
+            await q.message.delete()
+        except Exception:
+            pass
+        await context.bot.send_photo(
+            chat_id=q.message.chat_id, photo=qr_url,
+            caption=(f"💳 Gram UPI Payment\n\nPlan: {plan.get('name')}\nAmount: ₹{float(checkout.get('gateway_response', {}).get('amount') or plan.get('price', 0)):g}\nOrder: {checkout.get('gram_order_id') or tx['transaction_id']}\n\nScan with any UPI app. Payment is verified automatically by webhook with 5-second backup checks. No UTR or screenshot required."),
+            reply_markup=_kb(rows),
+        )
+        return
     await q.edit_message_text(
         f"💳 {gateway.title()} Payment\n\nPlan: {plan.get('name')}\nAmount: ₹{plan.get('price',0):g}\nTransaction: {tx['transaction_id']}\n\nPayment successful hone ke baad plan automatically activate hoga.",
         reply_markup=_kb([[InlineKeyboardButton("💳 Pay Now", url=url)], [InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")]]),
