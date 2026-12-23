@@ -462,14 +462,14 @@ async def seller_plan_gateway_callback(update: Update, context: ContextTypes.DEF
         valid_seconds = max(1, int(checkout.get("gram_valid_seconds") or 300))
         countdown = f"{valid_seconds // 60:02d}:{valid_seconds % 60:02d}"
         caption = (
-            f"💳 UPI PAYMENT\\n\\n"
-            f"Plan: {plan.get('name')}\\n"
-            f"Amount: ₹{float(checkout.get('gram_amount') or plan.get('price', 0)):g}\\n"
-            f"Order ID: {checkout.get('gram_order_id') or tx['transaction_id']}\\n\\n"
-            "📱 Scan QR to Pay\\n"
-            "Use any UPI app to scan this QR code.\\n\\n"
-            f"⏳ Time remaining: {countdown}\\n\\n"
-            "✅ Automatic Payment Verification\\n"
+            f"💳 UPI PAYMENT\n\n"
+            f"Plan: {plan.get('name')}\n"
+            f"Amount: ₹{float(checkout.get('gram_amount') or plan.get('price', 0)):g}\n"
+            f"Order ID: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
+            "📱 Scan QR to Pay\n"
+            "Use any UPI app to scan this QR code.\n\n"
+            f"⏳ Time remaining: {countdown}\n\n"
+            "✅ Automatic Payment Verification\n"
             "Your plan activates automatically after successful payment."
         )
         try:
@@ -492,7 +492,7 @@ async def seller_plan_gateway_callback(update: Update, context: ContextTypes.DEF
 
     url = checkout.get("checkout_url")
     await q.edit_message_text(
-        f"💳 {gateway.title()} Payment\\n\\nPlan: {plan.get('name')}\\nAmount: ₹{plan.get('price',0):g}\\nTransaction: {tx['transaction_id']}\\n\\nPayment successful hone ke baad plan automatically activate hoga.",
+        f"💳 {gateway.title()} Payment\n\nPlan: {plan.get('name')}\nAmount: ₹{plan.get('price',0):g}\nTransaction: {tx['transaction_id']}\n\nPayment successful hone ke baad plan automatically activate hoga.",
         reply_markup=_kb([[InlineKeyboardButton("💳 Pay Now", url=url)], [InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")]]),
     )
 

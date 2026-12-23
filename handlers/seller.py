@@ -1494,14 +1494,14 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     valid_seconds = max(1, int(checkout.get("gram_valid_seconds") or 300))
                     countdown = f"{valid_seconds // 60:02d}:{valid_seconds % 60:02d}"
                     text = (
-                        f"💳 UPI PAYMENT\\n\\n"
-                        f"Plan: {plan.get('name')}\\n"
-                        f"Amount: ₹{float(checkout.get('gram_amount') or plan.get('price', 0)):g}\\n"
-                        f"Order ID: {checkout.get('gram_order_id') or tx['transaction_id']}\\n\\n"
-                        "📱 Scan QR to Pay\\n"
-                        "Use any UPI app to scan this QR code.\\n\\n"
-                        f"⏳ Time remaining: {countdown}\\n\\n"
-                        "✅ Automatic Payment Verification\\n"
+                        f"💳 UPI PAYMENT\n\n"
+                        f"Plan: {plan.get('name')}\n"
+                        f"Amount: ₹{float(checkout.get('gram_amount') or plan.get('price', 0)):g}\n"
+                        f"Order ID: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
+                        "📱 Scan QR to Pay\n"
+                        "Use any UPI app to scan this QR code.\n\n"
+                        f"⏳ Time remaining: {countdown}\n\n"
+                        "✅ Automatic Payment Verification\n"
                         "Your plan activates automatically after successful payment."
                     )
                     rows.append([InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")])
@@ -1524,9 +1524,9 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     return
                 else:
                     text = (
-                        f"💳 {gateway.title()} Payment\\n\\n"
-                        f"Plan: {plan.get('name')}\\nAmount: ₹{plan.get('price',0):g}\\n"
-                        f"Transaction: {tx['transaction_id']}\\n\\n"
+                        f"💳 {gateway.title()} Payment\n\n"
+                        f"Plan: {plan.get('name')}\nAmount: ₹{plan.get('price',0):g}\n"
+                        f"Transaction: {tx['transaction_id']}\n\n"
                         "Payment successful hone ke baad plan automatically activate hoga."
                     )
                     rows.append([InlineKeyboardButton("💳 Pay Now", url=checkout.get("checkout_url"))])
