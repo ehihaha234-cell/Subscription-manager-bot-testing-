@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -548,12 +549,21 @@ async def _create_gram(tx: dict, settings: dict) -> dict:
     if not order_id or not qr_url or not qr_url.startswith("https://gateway.anujbots.in/"):
         raise GatewayError("Gram returned an invalid order ID or QR image URL")
     returned_amount = details.get("amount")
-    if not _amount_matches(returned_amount, amount):
-        raise GatewayError("Gram returned an amount that does not match this order")
+    try:
+        requested_decimal = Decimal(str(amount)).quantize(Decimal("0.01"))
+        gram_decimal = Decimal(str(returned_amount)).quantize(Decimal("0.01"))
+    except (InvalidOperation, TypeError, ValueError):
+        raise GatewayError("Gram returned an invalid payment amount") from None
+    # Gram's returned amount is authoritative and may include a paise adjustment.
+    # Keep the adjustment bounded to less than ₹1 and never accept a lower amount.
+    if gram_decimal <= 0 or gram_decimal < requested_decimal or gram_decimal >= requested_decimal + Decimal("1.00"):
+        raise GatewayError("Gram returned an unexpected payment amount")
+    gram_amount = format(gram_decimal, ".2f")
     safe_response = {k: v for k, v in details.items() if k not in {"api_key", "key", "secret"}}
     return {
         "gateway_order_id": order_id,
         "gram_order_id": order_id,
+        "gram_amount": gram_amount,
         "checkout_url": str(details.get("payment_url") or qr_url),
         "qr_image_url": qr_url,
         "gram_expires_at": details.get("expires_at_ist"),
@@ -598,8 +608,9 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
             await mark_transaction_failed(transaction_id, "Gram API subscription expired")
             return False, "Gram API subscription expired"
         raise GatewayError(f"Gram payment is not verified: {str(data.get('message') or state or 'unknown status')[:180]}")
-    if not _amount_matches(details.get("amount"), tx.get("amount")):
-        raise GatewayError("Gram verified amount does not match the transaction")
+    expected_gram_amount = tx.get("gram_amount") or tx.get("amount")
+    if not _amount_matches(details.get("amount"), expected_gram_amount):
+        raise GatewayError("Gram verified amount does not match the QR amount")
     payment_id = str(details.get("utr") or order_id)
     verification = {k: v for k, v in details.items() if k not in {"api_key", "key", "secret"}}
     await update_gateway_transaction(
