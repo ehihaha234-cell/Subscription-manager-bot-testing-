@@ -487,6 +487,7 @@ async def seller_plan_gateway_callback(update: Update, context: ContextTypes.DEF
             payment_message_chat_id=int(sent.chat_id),
             payment_message_id=int(sent.message_id),
             payment_message_type="photo",
+            payment_bot_id=int(context.bot.id),
         )
         return
 

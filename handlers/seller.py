@@ -1520,6 +1520,7 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         payment_message_chat_id=int(sent.chat_id),
                         payment_message_id=int(sent.message_id),
                         payment_message_type="photo",
+                        payment_bot_id=int(context.bot.id),
                     )
                     return
                 else:
