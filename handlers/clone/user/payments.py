@@ -194,7 +194,7 @@ async def handle(self, update, context, q, owner, action):
                     text = (
                         f"💳 Razorpay UPI Payment\n\n"
                         f"Plan: {plan['name']}\n"
-                        f"Amount: {format_currency(currency, plan['price'])}\n"
+                        f"Amount: ₹{float(checkout.get('gram_amount') or plan['price']):g}\n"
                         f"Transaction: {tx['transaction_id']}\n\n"
                         f"📱 Scan this QR with any UPI app.\n"
                         f"⏳ QR is valid for {remaining} minutes.\n"
@@ -235,7 +235,7 @@ async def handle(self, update, context, q, owner, action):
                     remaining = max(1, int((int(checkout.get('gram_valid_seconds') or 300) + 59) // 60))
                     qr_text = (
                         f"💳 Gram UPI Payment\n\nPlan: {plan['name']}\n"
-                        f"Amount: {format_currency(currency, plan['price'])}\n"
+                        f"Amount: ₹{float(checkout.get('gram_amount') or plan['price']):g}\n"
                         f"Order: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
                         "📱 Scan this QR with any UPI app.\n"
                         f"⏳ QR is valid for about {remaining} minutes.\n"
