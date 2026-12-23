@@ -228,6 +228,35 @@ async def handle(self, update, context, q, owner, action):
                     )
                     return True
 
+                if gateway == 'gram':
+                    qr_url = str(checkout.get('qr_image_url') or '')
+                    if not qr_url:
+                        raise GatewayError('Gram QR image was not returned')
+                    remaining = max(1, int((int(checkout.get('gram_valid_seconds') or 300) + 59) // 60))
+                    qr_text = (
+                        f"💳 Gram UPI Payment\n\nPlan: {plan['name']}\n"
+                        f"Amount: {format_currency(currency, plan['price'])}\n"
+                        f"Order: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
+                        "📱 Scan this QR with any UPI app.\n"
+                        f"⏳ QR is valid for about {remaining} minutes.\n"
+                        "✅ Payment is checked automatically every 5 seconds.\n"
+                        "No UTR or screenshot is required."
+                    )
+                    try:
+                        await q.message.delete()
+                    except TelegramError:
+                        pass
+                    sent = await context.bot.send_photo(
+                        chat_id=q.message.chat_id, photo=qr_url, caption=qr_text,
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')]]),
+                        **_business_send_kwargs(q),
+                    )
+                    await update_gateway_transaction(
+                        tx['transaction_id'], payment_message_chat_id=int(sent.chat_id),
+                        payment_message_id=int(sent.message_id), payment_message_type='photo',
+                    )
+                    return True
+
                 text = (
                     f"💳 {gateway.title()} Payment\n\n"
                     f"Plan: {plan['name']}\n"
@@ -464,6 +493,34 @@ async def handle(self, update, context, q, owner, action):
                     checkout = await _claim_precreated_razorpay_qr(tx, plan, owner, currency)
             if checkout is None:
                 checkout = await create_checkout(tx)
+            if gateway == 'gram':
+                qr_url = str(checkout.get('qr_image_url') or '')
+                if not qr_url:
+                    raise GatewayError('Gram QR image was not returned')
+                remaining = max(1, int((int(checkout.get('gram_valid_seconds') or 300) + 59) // 60))
+                text = (
+                    f"💳 Gram UPI Payment\n\nPlan: {plan['name']}\n"
+                    f"Amount: {format_currency(currency, plan['price'])}\n"
+                    f"Order: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
+                    "📱 Scan this QR with any UPI app.\n"
+                    f"⏳ QR is valid for about {remaining} minutes.\n"
+                    "✅ Payment is checked automatically every 5 seconds.\n"
+                    "No UTR or screenshot is required."
+                )
+                try:
+                    await q.message.delete()
+                except TelegramError:
+                    pass
+                sent = await context.bot.send_photo(
+                    chat_id=q.message.chat_id, photo=qr_url, caption=text,
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')]]),
+                    **_business_send_kwargs(q),
+                )
+                await update_gateway_transaction(
+                    tx['transaction_id'], payment_message_chat_id=int(sent.chat_id),
+                    payment_message_id=int(sent.message_id), payment_message_type='photo',
+                )
+                return True
             if gateway == 'razorpay' and checkout.get('checkout_mode') == 'upi_qr':
                 image = None
                 image_url = str(checkout.get('qr_image_url') or checkout.get('checkout_url') or '')
