@@ -28,6 +28,7 @@ from database.payment_gateways import (
     get_gateway_transaction,
     list_pending_payu_transactions,
     list_pending_gram_transactions,
+    list_active_gram_payment_screens,
     get_transaction_by_gateway_order,
     mark_transaction_failed,
     mark_transaction_fulfilled,
@@ -37,6 +38,7 @@ from database.payment_gateways import (
     update_gateway_transaction,
     expire_due_razorpay_qr_transactions,
     mark_transaction_expired,
+    mark_gram_transaction_expired,
     list_razorpay_qr_pool_owners,
     count_available_razorpay_qr_pool,
     create_razorpay_qr_pool_entry,
@@ -568,6 +570,7 @@ async def _create_gram(tx: dict, settings: dict) -> dict:
         "qr_image_url": qr_url,
         "gram_expires_at": details.get("expires_at_ist"),
         "gram_valid_seconds": int(details.get("valid_seconds") or 300),
+        "gram_expires_at_utc": datetime.now(timezone.utc) + timedelta(seconds=max(1, int(details.get("valid_seconds") or 300))),
         "gateway_mode": "test" if api_key.startswith("test_") else "live",
         "gateway_response": safe_response,
         "status": "pending",
@@ -579,6 +582,8 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
     tx = await get_gateway_transaction(transaction_id)
     if not tx or tx.get("gateway") != "gram":
         raise GatewayError("Gram transaction not found")
+    if tx.get("status") == "expired":
+        return False, "expired"
     if tx.get("status") == "fulfilled" or tx.get("fulfilled_at") is not None:
         return True, "already processed"
     cfg = await get_gateway_config(tx["scope"], tx["owner_id"], decrypt=True)
@@ -600,7 +605,12 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
         )
         return False, "pending"
     if state == "EXPIRED":
-        await mark_transaction_expired(transaction_id)
+        # Keep the transaction pending until the QR screen expiry handler can
+        # atomically expire it and return the user to the plan list.
+        await update_gateway_transaction(
+            transaction_id, status="pending", gram_remote_expired=True,
+            last_gateway_verification={"status": state},
+        )
         return False, "expired"
     if state != "PAID" or not data.get("status"):
         code = str(details.get("code") or "")
@@ -613,10 +623,19 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
         raise GatewayError("Gram verified amount does not match the QR amount")
     payment_id = str(details.get("utr") or order_id)
     verification = {k: v for k, v in details.items() if k not in {"api_key", "key", "secret"}}
-    await update_gateway_transaction(
-        transaction_id, status="paid", gateway_payment_id=payment_id,
-        server_verification=verification, paid_at=datetime.now(timezone.utc),
+    claimed = await claim_transaction_success(
+        transaction_id, payment_id,
+        {"source": "gram_status_poll", "server_verification": verification},
     )
+    if not claimed:
+        current = await get_gateway_transaction(transaction_id)
+        if not current or current.get("status") == "expired":
+            return False, "expired"
+    else:
+        await update_gateway_transaction(
+            transaction_id, server_verification=verification,
+            paid_at=datetime.now(timezone.utc),
+        )
     work = await claim_transaction_fulfillment(transaction_id)
     if not work:
         current = await get_gateway_transaction(transaction_id)
@@ -627,6 +646,110 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
         await mark_transaction_fulfillment_retry(transaction_id, str(exc))
         raise
     return True, "processed"
+
+
+async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
+    """Refresh persisted Gram QR countdowns and replace expired screens with plans."""
+    from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+    from database.seller_data import get_plans
+    from services.bot_manager import bot_manager
+
+    now = datetime.now(timezone.utc)
+    screens = await list_active_gram_payment_screens(batch_size)
+    updated = 0
+    for tx in screens:
+        transaction_id = str(tx.get("transaction_id") or "")
+        expiry = tx.get("gram_expires_at_utc")
+        if not transaction_id or not isinstance(expiry, datetime):
+            continue
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        remaining = max(0, int((expiry - now).total_seconds()))
+        owner_id = int(tx.get("owner_id") or 0)
+        user_id = int(tx.get("payer_user_id") or 0)
+        chat_id = int(tx.get("payment_message_chat_id") or user_id)
+        message_id = int(tx.get("payment_message_id") or 0)
+        bot_id = int((tx.get("metadata") or {}).get("bot_id") or 0)
+        if not chat_id or not message_id:
+            continue
+
+        data_owner_id = int((tx.get("metadata") or {}).get("data_owner_id") or owner_id)
+        running = bot_manager.get_running(data_owner_id) or (bot_manager.get_running(bot_id) if bot_id else None)
+        owned_bot = None
+        bot = running.application.bot if running else None
+        if bot is None:
+            try:
+                token = await get_decrypted_bot_token(bot_id)
+                if token:
+                    owned_bot = Bot(token)
+                    await owned_bot.initialize()
+                    bot = owned_bot
+            except Exception:
+                logger.exception("Could not initialize bot for Gram QR screen transaction_id=%s", transaction_id)
+        if bot is None:
+            continue
+
+        try:
+            if remaining <= 0 or tx.get("gram_remote_expired"):
+                # Final server-side verification at the expiry boundary unless
+                # Gram has already explicitly reported EXPIRED.
+                try:
+                    verified, _ = (False, "expired") if tx.get("gram_remote_expired") else await verify_and_fulfill_gram_status(transaction_id)
+                except Exception:
+                    verified = False
+                current = await get_gateway_transaction(transaction_id)
+                if verified or (current and current.get("status") in {"paid", "fulfilled"}):
+                    continue
+                expired = await mark_gram_transaction_expired(transaction_id)
+                if not expired:
+                    continue
+                plans = await get_plans(owner_id, True)
+                keyboard = [[InlineKeyboardButton(
+                    f"Buy {plan['name']} - ₹{float(plan['price']):g}",
+                    callback_data=f"c_select_{plan['plan_id']}",
+                )] for plan in plans]
+                keyboard.append([InlineKeyboardButton("⬅ Back", callback_data="c_buy")])
+                try:
+                    await bot.delete_message(chat_id=chat_id, message_id=message_id)
+                except Exception:
+                    pass
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="QR CODE EXPIRED\n\nPlease select your plan again",
+                    reply_markup=InlineKeyboardMarkup(keyboard),
+                    disable_web_page_preview=True,
+                )
+                updated += 1
+                continue
+
+            meta = tx.get("metadata") or {}
+            plan_name = str(meta.get("plan_name") or "Subscription")
+            amount = float(tx.get("gram_amount") or tx.get("amount") or 0)
+            order_id = str(tx.get("gram_order_id") or tx.get("gateway_order_id") or transaction_id)
+            caption = (
+                f"💳 UPI PAYMENT\n\nPlan: {plan_name}\nAmount: ₹{amount:g}\n"
+                f"Order ID: {order_id}\n\n📱 Scan QR to Pay\n"
+                "Use any UPI app to scan this QR code.\n\n"
+                f"⏳ Time remaining: {remaining // 60:02d}:{remaining % 60:02d}\n\n"
+                "✅ Automatic Payment Verification\n"
+                "Your plan activates automatically after successful payment."
+            )
+            await bot.edit_message_caption(
+                chat_id=chat_id, message_id=message_id, caption=caption,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("⬅ Back", callback_data="c_payment_back")
+                ]]),
+            )
+            updated += 1
+        except Exception as exc:
+            logger.debug("Gram QR screen refresh skipped transaction_id=%s error_type=%s", transaction_id, type(exc).__name__)
+        finally:
+            if owned_bot:
+                try:
+                    await owned_bot.shutdown()
+                except Exception:
+                    pass
+    return updated
 
 
 async def poll_gram_pending_transactions_job(batch_size: int = 100) -> int:
@@ -641,6 +764,10 @@ async def poll_gram_pending_transactions_job(batch_size: int = 100) -> int:
             processed += int(bool(verified))
         except Exception as exc:
             logger.warning("Gram status check failed transaction_id=%s error_type=%s", transaction_id, type(exc).__name__)
+    try:
+        await update_gram_payment_screens_job(batch_size=batch_size * 2)
+    except Exception:
+        logger.exception("Gram QR screen update job failed")
     return processed
 
 
@@ -1048,6 +1175,11 @@ async def verify_and_process_webhook(gateway: str, scope: str, owner_id: int, he
         return False, "gateway mismatch"
     if tx.get("scope") != scope or int(tx.get("owner_id", -1)) != int(owner_id):
         return False, "payment scope mismatch"
+
+    # A Gram order that has been locally expired must never be revived by a
+    # delayed webhook or late payment notification.
+    if gateway == "gram" and tx.get("status") == "expired":
+        return False, "Gram QR transaction expired"
 
     if gateway == "razorpay" and event == "qr_code.credited" and success:
         try:
