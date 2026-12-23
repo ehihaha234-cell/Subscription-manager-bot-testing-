@@ -98,18 +98,20 @@ def _payment_header(scope: str, cfg: dict) -> str:
     rz = gateways.get("razorpay") or {}
     cf = gateways.get("cashfree") or {}
     pu = gateways.get("payu") or {}
+    gram = gateways.get("gram") or {}
     return (
         "🌐 Automatic Payment Gateways\n\n"
         f"{_status_icon(bool(rz.get('enabled')))} Razorpay: {'Enabled' if rz.get('enabled') else 'Disabled'} | Credentials: {'Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added'}\n"
         f"{_status_icon(bool(cf.get('enabled')))} Cashfree: {'Enabled' if cf.get('enabled') else 'Disabled'} | Credentials: {'Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added'}\n"
-        f"{_status_icon(bool(pu.get('enabled')))} PayU: {'Enabled' if pu.get('enabled') else 'Disabled'} | Credentials: {'Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added'}"
+        f"{_status_icon(bool(pu.get('enabled')))} PayU: {'Enabled' if pu.get('enabled') else 'Disabled'} | Credentials: {'Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added'}\n"
+        f"{_status_icon(bool(gram.get('enabled')))} Gram UPI: {'Enabled' if gram.get('enabled') else 'Disabled'} | API Key: {'Added' if gram.get('api_key') else 'Not added'}"
     )
 
 
 def _home_keyboard(scope: str, cfg: dict):
     gateways = cfg.get("gateways") or {}
     rows = []
-    for name, title in (("razorpay", "Razorpay"), ("cashfree", "Cashfree"), ("payu", "PayU")):
+    for name, title in (("razorpay", "Razorpay"), ("cashfree", "Cashfree"), ("payu", "PayU"), ("gram", "Gram UPI")):
         enabled = bool((gateways.get(name) or {}).get("enabled"))
         rows.append([InlineKeyboardButton(
             f"{'✅' if enabled else '❌'} {title}",
@@ -152,6 +154,12 @@ def _gateway_header(scope: str, gateway: str, gcfg: dict) -> str:
             f"Webhook URL: {'Generated ✅' if PUBLIC_BASE_URL else 'Not available ❌'}\n"
             f"Webhook Secret: {'Added ✅' if gcfg.get('webhook_secret') else 'Not added ❌'}"
         )
+    elif gateway == "gram":
+        credential_lines = (
+            f"API Key: {'Added ✅' if gcfg.get('api_key') else 'Not added ❌'}\n"
+            f"Environment: {'TEST / SANDBOX' if str(gcfg.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
+            "Verification: Automatic server-side polling (5 seconds)"
+        )
     elif gateway == "payu":
         credential_lines = (
             f"Client ID: {_masked(gcfg.get('client_id'))}\n"
@@ -177,6 +185,7 @@ def _credential_help(gateway: str) -> str:
         "razorpay": "Send in one message:\nKEY_ID | KEY_SECRET",
         "cashfree": "Send in one message:\nAPP_ID | SECRET_KEY",
         "payu": "Send in one message:\nCLIENT_ID | CLIENT_SECRET | MERCHANT_ID\n\nUse credentials from the same PayU environment (Test or Live). The Client Secret is stored encrypted.",
+        "gram": "Send your Gram UPI API Key in one message.\n\nTest keys start with test_. Your API key is stored encrypted. Do not share it with anyone.",
     }[gateway]
 
 
@@ -329,7 +338,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             result = await test_gateway_connection(scope, owner_id, gateway)
             await q.edit_message_text(
                 f"✅ {gateway.title()} connection successful.\n\n"
-                f"Mode: {'TEST / SANDBOX' if result.get('mode') == 'test' else 'LIVE'}\n" + ("PayU OAuth credentials and Payment Links API access verified." if gateway == "payu" else "Account/API access verified."),
+                f"Mode: {'TEST / SANDBOX' if result.get('mode') == 'test' else 'LIVE'}\n" + ("PayU OAuth credentials and Payment Links API access verified." if gateway == "payu" else ("API key format saved. Gram verifies it when the first QR is created; no live test payment was created." if gateway == "gram" else "Account/API access verified.")),
                 reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live")),
             )
         except GatewayError as exc:
@@ -345,6 +354,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "razorpay": {"key_id", "key_secret", "webhook_secret"},
             "cashfree": {"client_id", "client_secret"},
             "payu": {"client_id", "client_secret", "merchant_id"},
+            "gram": {"api_key"},
         }
         if field not in allowed.get(gateway, set()):
             return
@@ -357,6 +367,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "merchant_id": "PayU Merchant ID",
             "client_id": "PayU Client ID",
             "client_secret": "PayU Client Secret",
+            "api_key": "Gram UPI API Key",
         }
         context.user_data["pgcfg_wait"] = {"scope": scope, "owner_id": owner_id, "gateway": gateway, "field": field}
         await q.edit_message_text(
@@ -391,6 +402,8 @@ async def gateway_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload = {"client_id": values[0], "client_secret": values[1]}
         elif gateway == "payu" and len(values) == 3:
             payload = {"client_id": values[0], "client_secret": values[1], "merchant_id": values[2]}
+        elif gateway == "gram" and len(values) == 1:
+            payload = {"api_key": values[0]}
         else:
             raise ValueError("Invalid format")
         cfg = await save_gateway_config(state["scope"], state["owner_id"], gateway, payload)
