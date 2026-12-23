@@ -14,16 +14,18 @@ TRANSACTIONS = "gateway_transactions"
 EVENTS = "gateway_webhook_events"
 RAZORPAY_QR_POOL = "razorpay_qr_pool"
 
-SUPPORTED_GATEWAYS = ("razorpay", "cashfree", "payu")
+SUPPORTED_GATEWAYS = ("razorpay", "cashfree", "payu", "gram")
 SECRET_FIELDS = {
     "razorpay": {"key_secret", "webhook_secret"},
     "cashfree": {"client_secret"},
     "payu": {"client_secret"},
+    "gram": {"api_key"},
 }
 REQUIRED_FIELDS = {
     "razorpay": ("key_id", "key_secret", "webhook_secret"),
     "cashfree": ("client_id", "client_secret"),
     "payu": ("client_id", "client_secret", "merchant_id"),
+    "gram": ("api_key",),
 }
 VALID_MODES = {"test", "live"}
 
@@ -247,6 +249,21 @@ async def update_gateway_transaction(transaction_id: str, **values) -> dict | No
         {"$set": values},
         return_document=ReturnDocument.AFTER,
     )
+
+
+async def list_pending_gram_transactions(limit: int = 100) -> list[dict]:
+    """Return unexpired Gram QR orders awaiting server-side verification."""
+    safe_limit = max(1, min(int(limit), 500))
+    cursor = _transactions().find({
+        "gateway": "gram",
+        "status": {"$in": ["created", "pending", "initiated"]},
+        "gateway_order_id": {"$exists": True, "$nin": [None, ""]},
+        "$or": [
+            {"next_gateway_recovery_at": {"$exists": False}},
+            {"next_gateway_recovery_at": {"$lte": datetime.now(timezone.utc)}},
+        ],
+    }).sort("created_at", 1).limit(safe_limit)
+    return await cursor.to_list(length=safe_limit)
 
 
 async def list_pending_payu_transactions(limit: int = 100) -> list[dict]:
