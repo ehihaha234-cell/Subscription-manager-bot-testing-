@@ -11,6 +11,7 @@ from handlers.common.feature_navigation import feature_back_callback
 from database.seller_subscriptions import save_pending_limit_selection
 import io
 import time
+from datetime import datetime, timezone
 import qrcode
 from utils.manual_payment import compose_manual_payment_text
 
@@ -232,25 +233,23 @@ async def handle(self, update, context, q, owner, action):
                     qr_url = str(checkout.get('qr_image_url') or '')
                     if not qr_url:
                         raise GatewayError('Gram QR image was not returned')
-                    remaining = max(1, int((int(checkout.get('gram_valid_seconds') or 300) + 59) // 60))
+                    remaining = max(0, int(checkout.get('gram_valid_seconds') or 300))
+                    countdown = f"{remaining // 60:02d}:{remaining % 60:02d}"
                     qr_text = (
-                        f"💳 Gram UPI Payment\n\nPlan: {plan['name']}\n"
+                        f"💳 UPI PAYMENT\n\nPlan: {plan['name']}\n"
                         f"Amount: ₹{float(checkout.get('gram_amount') or plan['price']):g}\n"
-                        f"Order: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
-                        "📱 Scan this QR with any UPI app.\n"
-                        f"⏳ QR is valid for about {remaining} minutes.\n"
-                        "✅ Payment is verified automatically by Gram webhook; 5-second backup checks are active.\n"
-                        "No UTR or screenshot is required."
+                        f"Order ID: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
+                        "📱 Scan QR to Pay\n"
+                        "Use any UPI app to scan this QR code.\n\n"
+                        f"⏳ Time remaining: {countdown}\n\n"
+                        "✅ Automatic Payment Verification\n"
+                        "Your plan activates automatically after successful payment."
                     )
                     try:
                         await q.message.delete()
                     except TelegramError:
                         pass
-                    gram_rows = []
-                    payment_page = str(checkout.get('checkout_url') or '').strip()
-                    if payment_page.startswith('https://gateway.anujbots.in/'):
-                        gram_rows.append([InlineKeyboardButton('📲 Open Payment Page', url=payment_page)])
-                    gram_rows.append([InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')])
+                    gram_rows = [[InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')]]
                     sent = await context.bot.send_photo(
                         chat_id=q.message.chat_id, photo=qr_url, caption=qr_text,
                         reply_markup=InlineKeyboardMarkup(gram_rows),
@@ -259,6 +258,7 @@ async def handle(self, update, context, q, owner, action):
                     await update_gateway_transaction(
                         tx['transaction_id'], payment_message_chat_id=int(sent.chat_id),
                         payment_message_id=int(sent.message_id), payment_message_type='photo',
+                        gram_screen_created_at=datetime.now(timezone.utc),
                     )
                     return True
 
@@ -502,25 +502,23 @@ async def handle(self, update, context, q, owner, action):
                 qr_url = str(checkout.get('qr_image_url') or '')
                 if not qr_url:
                     raise GatewayError('Gram QR image was not returned')
-                remaining = max(1, int((int(checkout.get('gram_valid_seconds') or 300) + 59) // 60))
+                remaining = max(0, int(checkout.get('gram_valid_seconds') or 300))
+                countdown = f"{remaining // 60:02d}:{remaining % 60:02d}"
                 text = (
-                    f"💳 Gram UPI Payment\n\nPlan: {plan['name']}\n"
-                    f"Amount: {format_currency(currency, plan['price'])}\n"
-                    f"Order: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
-                    "📱 Scan this QR with any UPI app.\n"
-                    f"⏳ QR is valid for about {remaining} minutes.\n"
-                    "✅ Payment is verified automatically by Gram webhook; 5-second backup checks are active.\n"
-                    "No UTR or screenshot is required."
+                    f"💳 UPI PAYMENT\n\nPlan: {plan['name']}\n"
+                    f"Amount: {format_currency(currency, float(checkout.get('gram_amount') or plan['price']))}\n"
+                    f"Order ID: {checkout.get('gram_order_id') or tx['transaction_id']}\n\n"
+                    "📱 Scan QR to Pay\n"
+                    "Use any UPI app to scan this QR code.\n\n"
+                    f"⏳ Time remaining: {countdown}\n\n"
+                    "✅ Automatic Payment Verification\n"
+                    "Your plan activates automatically after successful payment."
                 )
                 try:
                     await q.message.delete()
                 except TelegramError:
                     pass
-                gram_rows = []
-                payment_page = str(checkout.get('checkout_url') or '').strip()
-                if payment_page.startswith('https://gateway.anujbots.in/'):
-                    gram_rows.append([InlineKeyboardButton('📲 Open Payment Page', url=payment_page)])
-                gram_rows.append([InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')])
+                gram_rows = [[InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')]]
                 sent = await context.bot.send_photo(
                     chat_id=q.message.chat_id, photo=qr_url, caption=text,
                     reply_markup=InlineKeyboardMarkup(gram_rows),
@@ -529,6 +527,7 @@ async def handle(self, update, context, q, owner, action):
                 await update_gateway_transaction(
                     tx['transaction_id'], payment_message_chat_id=int(sent.chat_id),
                     payment_message_id=int(sent.message_id), payment_message_type='photo',
+                    gram_screen_created_at=datetime.now(timezone.utc),
                 )
                 return True
             if gateway == 'razorpay' and checkout.get('checkout_mode') == 'upi_qr':
