@@ -57,6 +57,10 @@ from config import BOT_TOKEN
 
 logger = logging.getLogger(__name__)
 
+# Reuse initialized Bot clients across one-second QR countdown refresh ticks.
+_GRAM_SCREEN_BOT_CACHE: dict[str, Any] = {}
+_GRAM_MAIN_BOT_ID: int | None = None
+
 
 class GatewayError(RuntimeError):
     pass
@@ -677,20 +681,56 @@ async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
             continue
 
         data_owner_id = int(meta.get("data_owner_id") or owner_id)
-        running = bot_manager.get_running(data_owner_id) or (bot_manager.get_running(bot_id) if bot_id else None)
         owned_bot = None
-        bot = running.application.bot if running else None
+        bot = None
+
+        # Dashboard payment QR messages are sent by the main SaaS bot. Do not
+        # select a seller clone merely because its owner_id matches the payer.
+        main_token = str(BOT_TOKEN or "").strip()
+        main_bot = _GRAM_SCREEN_BOT_CACHE.get("main")
+        if main_token:
+            try:
+                if main_bot is None:
+                    main_bot = Bot(main_token)
+                    await main_bot.initialize()
+                    _GRAM_SCREEN_BOT_CACHE["main"] = main_bot
+                global _GRAM_MAIN_BOT_ID
+                if _GRAM_MAIN_BOT_ID is None:
+                    main_me = await main_bot.get_me()
+                    _GRAM_MAIN_BOT_ID = int(main_me.id)
+                if int(tx.get("payment_bot_id") or 0) == int(_GRAM_MAIN_BOT_ID):
+                    bot = main_bot
+            except Exception:
+                logger.warning(
+                    "Main bot unavailable for Gram QR screen transaction_id=%s",
+                    transaction_id,
+                    exc_info=True,
+                )
+
+        # Clone QR screens must use their own running clone bot.
+        if bot is None:
+            running = (
+                bot_manager.get_running(data_owner_id)
+                or (bot_manager.get_running(bot_id) if bot_id else None)
+            )
+            if running:
+                bot = running.application.bot
+
         if bot is None:
             try:
-                # Seller/owner dashboard payments are sent by the main SaaS bot,
-                # while clone payments use their encrypted clone token.
-                token = await get_decrypted_bot_token(bot_id) if bot_id else str(BOT_TOKEN or "").strip()
+                token = await get_decrypted_bot_token(bot_id) if bot_id else main_token
                 if token:
-                    owned_bot = Bot(token)
-                    await owned_bot.initialize()
-                    bot = owned_bot
+                    cache_key = f"clone:{bot_id}" if bot_id else "main"
+                    bot = _GRAM_SCREEN_BOT_CACHE.get(cache_key)
+                    if bot is None:
+                        bot = Bot(token)
+                        await bot.initialize()
+                        _GRAM_SCREEN_BOT_CACHE[cache_key] = bot
             except Exception:
-                logger.exception("Could not initialize bot for Gram QR screen transaction_id=%s", transaction_id)
+                logger.exception(
+                    "Could not initialize bot for Gram QR screen transaction_id=%s",
+                    transaction_id,
+                )
         if bot is None:
             continue
 
@@ -803,13 +843,14 @@ async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
             )
             updated += 1
         except Exception as exc:
-            logger.debug("Gram QR screen refresh skipped transaction_id=%s error_type=%s", transaction_id, type(exc).__name__)
+            logger.warning(
+                "Gram QR screen refresh failed transaction_id=%s error_type=%s",
+                transaction_id,
+                type(exc).__name__,
+                exc_info=True,
+            )
         finally:
-            if owned_bot:
-                try:
-                    await owned_bot.shutdown()
-                except Exception:
-                    pass
+            pass  # Cached Bot clients stay initialized across countdown ticks.
     return updated
 
 
