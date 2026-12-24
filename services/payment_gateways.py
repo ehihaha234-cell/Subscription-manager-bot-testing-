@@ -588,7 +588,7 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
         return False, "expired"
     if tx.get("status") == "fulfilled" or tx.get("fulfilled_at") is not None:
         return True, "already processed"
-    cfg = await get_gateway_config(tx["scope"], tx["owner_id"], decrypt=True)
+    cfg = await _get_transaction_gateway_config(tx, decrypt=True)
     settings = (cfg.get("gateways") or {}).get("gram") or {}
     api_key = str(settings.get("api_key") or "").strip()
     order_id = str(tx.get("gram_order_id") or tx.get("gateway_order_id") or "")
@@ -1089,8 +1089,21 @@ async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> di
     raise GatewayError(f"Connection test for {gateway.title()} is not enabled in this launch version")
 
 
+async def _get_transaction_gateway_config(transaction: dict, decrypt: bool = True) -> dict:
+    """Resolve gateway credentials independently from transaction fulfilment scope.
+
+    Clone subscriptions stay in seller scope for fulfilment. A clone transaction
+    may nevertheless use the platform owner's Gram credentials when marked by
+    the clone payment handler.
+    """
+    metadata = transaction.get("metadata") or {}
+    config_scope = str(metadata.get("gateway_config_scope") or transaction.get("scope") or "seller")
+    config_owner_id = int(metadata.get("gateway_config_owner_id", transaction.get("owner_id") or 0) or 0)
+    return await get_gateway_config(config_scope, config_owner_id, decrypt=decrypt)
+
+
 async def create_checkout(transaction: dict) -> dict:
-    cfg = await get_gateway_config(transaction["scope"], transaction["owner_id"], decrypt=True)
+    cfg = await _get_transaction_gateway_config(transaction, decrypt=True)
     gateway = transaction["gateway"]
     settings = (cfg.get("gateways") or {}).get(gateway) or {}
     if not settings.get("enabled"):
