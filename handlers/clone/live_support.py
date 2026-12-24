@@ -326,6 +326,8 @@ class CloneLiveSupportMixin:
                         payload={"client_id":values[0],"client_secret":values[1]}
                     elif gateway=="payu" and len(values)==3:
                         payload={"client_id":values[0],"client_secret":values[1],"merchant_id":values[2]}
+                    elif gateway=="gram" and len(values)==1:
+                        payload={"api_key":values[0]}
                     elif gateway=="phonepe" and len(values)==5:
                         payload={"client_id":values[0],"client_version":values[1],"client_secret":values[2],"webhook_username":values[3],"webhook_password":values[4]}
                     elif gateway=="paytm" and len(values)==3:
