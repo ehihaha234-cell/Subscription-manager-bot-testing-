@@ -271,7 +271,7 @@ async def list_active_gram_payment_screens(limit: int = 200) -> list[dict]:
     safe_limit = max(1, min(int(limit), 500))
     cursor = _transactions().find({
         "gateway": "gram",
-        "status": {"$in": ["created", "pending", "initiated"]},
+        "status": {"$in": ["created", "pending", "initiated", "verification_pending"]},
         "gram_expires_at_utc": {"$exists": True},
         "payment_message_id": {"$exists": True, "$nin": [None, 0]},
     }).sort("gram_expires_at_utc", 1).limit(safe_limit)
@@ -676,7 +676,7 @@ async def mark_transaction_expired(transaction_id: str) -> dict | None:
     return await _transactions().find_one_and_update(
         {
             "transaction_id": str(transaction_id),
-            "status": {"$in": ["created", "pending", "verification_pending"]},
+            "status": {"$in": ["created", "pending", "initiated", "verification_pending"]},
             "fulfilled_at": {"$exists": False},
         },
         {
@@ -698,7 +698,7 @@ async def mark_gram_transaction_expired(transaction_id: str) -> dict | None:
         {
             "transaction_id": str(transaction_id),
             "gateway": "gram",
-            "status": {"$in": ["created", "pending", "verification_pending"]},
+            "status": {"$in": ["created", "pending", "initiated", "verification_pending"]},
             "fulfilled_at": {"$exists": False},
         },
         {"$set": {
