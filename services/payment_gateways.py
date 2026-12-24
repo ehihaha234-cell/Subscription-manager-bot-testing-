@@ -650,129 +650,224 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
     return True, "processed"
 
 
-async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
-    """Refresh persisted Gram QR countdowns and replace expired screens with plans."""
-    from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+# Reuse Telegram bot clients for the one-second countdown updater. Creating and
+# closing a fresh client on every tick can delay edits enough to freeze the UI.
+_GRAM_SCREEN_BOT_CACHE: dict[str, Any] = {}
+
+
+async def _get_gram_screen_bot(tx: dict, bot_manager):
+    """Resolve the exact bot that sent a Gram QR screen."""
+    from telegram import Bot
+
+    scope = str(tx.get("scope") or "")
+    purpose = str(tx.get("purpose") or "")
+    meta = tx.get("metadata") or {}
+
+    # Owner dashboard / seller-plan QR messages are sent by the main SaaS bot.
+    # payment_bot_id in these records is the main bot's Telegram ID, NOT a
+    # seller clone ID and must never be passed to get_decrypted_bot_token().
+    if scope == "owner" or purpose == "seller_plan":
+        token = str(BOT_TOKEN or "").strip()
+        if not token:
+            return None
+        cache_key = "main:" + token
+        cached = _GRAM_SCREEN_BOT_CACHE.get(cache_key)
+        if cached:
+            return cached
+        bot = Bot(token)
+        await bot.initialize()
+        _GRAM_SCREEN_BOT_CACHE[cache_key] = bot
+        return bot
+
+    bot_id = int(meta.get("bot_id") or tx.get("payment_bot_id") or 0)
+    data_owner_id = int(meta.get("data_owner_id") or tx.get("owner_id") or 0)
+
+    # Prefer the exact clone bot ID. A seller can own multiple clone bots, so
+    # resolving only by seller/data-owner ID can select the wrong bot.
+    running = bot_manager.get_running(bot_id) if bot_id else None
+    if running:
+        return running.application.bot
+
+    token = await get_decrypted_bot_token(bot_id) if bot_id else ""
+    if not token and not bot_id:
+        # Compatibility for older transactions that did not persist bot_id.
+        running = bot_manager.get_running(data_owner_id) if data_owner_id else None
+        if running:
+            return running.application.bot
+        token = str(BOT_TOKEN or "").strip()
+    if not token:
+        return None
+
+    cache_key = f"clone:{bot_id}:" + token
+    cached = _GRAM_SCREEN_BOT_CACHE.get(cache_key)
+    if cached:
+        return cached
+    bot = Bot(token)
+    await bot.initialize()
+    _GRAM_SCREEN_BOT_CACHE[cache_key] = bot
+    return bot
+
+
+async def _gram_expired_screen_keyboard(tx: dict):
+    """Build the correct plan selector for the kind of payment that expired."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+    if str(tx.get("purpose") or "") == "seller_plan" or str(tx.get("scope") or "") == "owner":
+        from database.seller_subscriptions import get_config, effective_plan
+
+        cfg = await get_config()
+        plans = [p for p in (cfg.get("paid_plans") or []) if p.get("active", True)]
+        current, _ = await effective_plan(int(tx.get("payer_user_id") or 0))
+        current_price = float((current or {}).get("price", 0) or 0)
+        rows = []
+        for plan in plans:
+            plan_id = str(plan.get("plan_id") or "")
+            if not plan_id:
+                continue
+            request_type = "upgrade" if float(plan.get("price", 0) or 0) >= current_price else "downgrade"
+            rows.append([InlineKeyboardButton(
+                f"Select {plan.get('name', 'Plan')}",
+                callback_data=f"seller_buy_{request_type}_{plan_id}",
+            )])
+        if not rows:
+            rows.append([InlineKeyboardButton("💳 Buy / Change Plan", callback_data="seller_upgrade_plan")])
+        rows.append([InlineKeyboardButton("⬅ Back", callback_data="main_home")])
+        return InlineKeyboardMarkup(rows)
+
     from database.seller_data import get_plans
+    owner_id = int(tx.get("owner_id") or 0)
+    plans = await get_plans(owner_id, True)
+    rows = [[InlineKeyboardButton(
+        f"Buy {plan.get('name', 'Plan')} - ₹{float(plan.get('price', 0) or 0):g}",
+        callback_data=f"c_select_{plan.get('plan_id')}",
+    )] for plan in plans if plan.get("plan_id")]
+    rows.append([InlineKeyboardButton("⬅ Back", callback_data="c_buy")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
+    """Edit live Gram QR captions every second and restore the plan page at expiry."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     from services.bot_manager import bot_manager
 
+    now = datetime.now(timezone.utc)
     screens = await list_active_gram_payment_screens(batch_size)
     updated = 0
-
     for tx in screens:
         transaction_id = str(tx.get("transaction_id") or "")
         expiry = tx.get("gram_expires_at_utc")
         if not transaction_id or not expiry:
             continue
-
-        # MongoDB normally returns BSON dates as datetime. Accept ISO strings too
-        # so older transactions are not silently skipped.
         if isinstance(expiry, str):
             try:
                 expiry = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
             except ValueError:
-                logger.warning("Gram countdown has invalid expiry transaction_id=%s", transaction_id)
+                logger.warning("Gram QR expiry value is invalid transaction_id=%s", transaction_id)
                 continue
         if not isinstance(expiry, datetime):
-            logger.warning("Gram countdown expiry is missing/invalid transaction_id=%s type=%s",
-                           transaction_id, type(expiry).__name__)
+            logger.warning("Gram QR expiry value has unexpected type transaction_id=%s", transaction_id)
             continue
         if expiry.tzinfo is None:
             expiry = expiry.replace(tzinfo=timezone.utc)
 
-        # Ceiling prevents the display from skipping a second due to sub-second
-        # scheduler timing (e.g. 04:58 immediately after 05:00).
-        remaining = max(0, int((expiry - datetime.now(timezone.utc)).total_seconds() + 0.999))
-        owner_id = int(tx.get("owner_id") or 0)
-        user_id = int(tx.get("payer_user_id") or 0)
-        chat_id = int(tx.get("payment_message_chat_id") or user_id)
+        # ceil keeps the initial label at 05:00 immediately after QR creation,
+        # then advances cleanly to 04:59, 04:58 ... 00:00.
+        remaining = max(0, int(__import__("math").ceil((expiry - now).total_seconds())))
+        chat_id = int(tx.get("payment_message_chat_id") or tx.get("payer_user_id") or 0)
         message_id = int(tx.get("payment_message_id") or 0)
-        meta = tx.get("metadata") or {}
-        bot_id = int(tx.get("payment_bot_id") or meta.get("bot_id") or 0)
         if not chat_id or not message_id:
-            logger.warning("Gram countdown missing Telegram message identifiers transaction_id=%s", transaction_id)
             continue
 
-        owned_bot = None
         bot = None
         try:
-            if bot_id:
-                # Clone subscription payment: use exactly the clone that sent the QR.
-                running = bot_manager.get_running(bot_id)
-                bot = running.application.bot if running else None
-                if bot is None:
-                    token = await get_decrypted_bot_token(bot_id)
-                    if token:
-                        owned_bot = Bot(token)
-                        await owned_bot.initialize()
-                        bot = owned_bot
-            else:
-                # Owner/Seller dashboard payment: it was sent by the main SaaS bot.
-                # Do not look up bot_manager by owner_id; that can select a seller's
-                # unrelated clone bot and make every Telegram edit fail.
-                try:
-                    from keep_alive import _main_bot
-                    bot = _main_bot
-                except Exception:
-                    bot = None
-                if bot is None and BOT_TOKEN:
-                    owned_bot = Bot(str(BOT_TOKEN).strip())
-                    await owned_bot.initialize()
-                    bot = owned_bot
-
+            bot = await _get_gram_screen_bot(tx, bot_manager)
             if bot is None:
-                logger.warning("Gram countdown cannot find sending bot transaction_id=%s bot_id=%s",
-                               transaction_id, bot_id)
+                logger.warning(
+                    "Gram QR screen cannot resolve sender bot transaction_id=%s scope=%s purpose=%s",
+                    transaction_id, tx.get("scope"), tx.get("purpose"),
+                )
                 continue
 
             if remaining <= 0 or tx.get("gram_remote_expired"):
-                try:
-                    verified, _ = (False, "expired") if tx.get("gram_remote_expired") else await verify_and_fulfill_gram_status(transaction_id)
-                except Exception as verify_exc:
-                    logger.warning("Gram final verification failed transaction_id=%s error_type=%s",
-                                   transaction_id, type(verify_exc).__name__)
-                    verified = False
-                current = await get_gateway_transaction(transaction_id)
-                if verified or (current and current.get("status") in {"paid", "fulfilled"}):
+                zero_shown_at = tx.get("gram_zero_displayed_at")
+                if not zero_shown_at:
+                    # At the boundary, verify once and visibly render 00:00 for
+                    # one scheduler tick before replacing the expired QR screen.
+                    try:
+                        verified, _ = (False, "expired") if tx.get("gram_remote_expired") else await verify_and_fulfill_gram_status(transaction_id)
+                    except Exception as exc:
+                        logger.warning(
+                            "Final Gram verification failed at expiry transaction_id=%s error_type=%s",
+                            transaction_id, type(exc).__name__,
+                        )
+                        verified = False
+                    current = await get_gateway_transaction(transaction_id)
+                    if verified or (current and current.get("status") in {"paid", "fulfilled"}):
+                        try:
+                            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+                        except Exception:
+                            pass
+                        continue
+                    await update_gateway_transaction(
+                        transaction_id, gram_zero_displayed_at=datetime.now(timezone.utc)
+                    )
+                    remaining = 0
+                else:
+                    # One second later, make a final check for a payment that
+                    # landed exactly at expiry, then expire and return to plans.
+                    try:
+                        verified, _ = (False, "expired") if tx.get("gram_remote_expired") else await verify_and_fulfill_gram_status(transaction_id)
+                    except Exception as exc:
+                        logger.warning(
+                            "Final Gram verification failed after 00:00 transaction_id=%s error_type=%s",
+                            transaction_id, type(exc).__name__,
+                        )
+                        verified = False
+                    current = await get_gateway_transaction(transaction_id)
+                    if verified or (current and current.get("status") in {"paid", "fulfilled"}):
+                        try:
+                            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+                        except Exception:
+                            pass
+                        continue
+
+                    expired = await mark_gram_transaction_expired(transaction_id)
+                    if not expired:
+                        continue
+                    markup = await _gram_expired_screen_keyboard(tx)
+                    try:
+                        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+                    except Exception:
+                        pass
+                    await bot.send_message(
+                        chat_id=chat_id,
+                        text="QR CODE EXPIRED\n\nPlease select your plan again",
+                        reply_markup=markup,
+                        disable_web_page_preview=True,
+                    )
+                    updated += 1
                     continue
-                expired = await mark_gram_transaction_expired(transaction_id)
-                if not expired:
-                    continue
-                plans = await get_plans(owner_id, True)
-                keyboard = [[InlineKeyboardButton(
-                    f"Buy {plan['name']} - ₹{float(plan['price']):g}",
-                    callback_data=f"c_select_{plan['plan_id']}",
-                )] for plan in plans]
-                keyboard.append([InlineKeyboardButton("⬅ Back", callback_data="c_buy")])
+
+            meta = tx.get("metadata") or {}
+            plan_name = str(meta.get("plan_name") or "Subscription")
+            if not meta.get("plan_name") and str(tx.get("purpose") or "") == "seller_plan":
                 try:
-                    await bot.delete_message(chat_id=chat_id, message_id=message_id)
+                    plan = await get_paid_plan(str(tx.get("reference_id") or ""))
+                    if plan:
+                        plan_name = str(plan.get("name") or plan_name)
                 except Exception:
                     pass
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text="QR CODE EXPIRED\\n\\nPlease select your plan again",
-                    reply_markup=InlineKeyboardMarkup(keyboard),
-                    disable_web_page_preview=True,
-                )
-                updated += 1
-                continue
-
-            plan_name = str(meta.get("plan_name") or "Subscription")
             amount = float(tx.get("gram_amount") or tx.get("amount") or 0)
             order_id = str(tx.get("gram_order_id") or tx.get("gateway_order_id") or transaction_id)
             caption = (
-                f"💳 UPI PAYMENT\\n\\nPlan: {plan_name}\\nAmount: ₹{amount:g}\\n"
-                f"Order ID: {order_id}\\n\\n📱 Scan QR to Pay\\n"
-                "Use any UPI app to scan this QR code.\\n\\n"
-                f"⏳ Time remaining: {remaining // 60:02d}:{remaining % 60:02d}\\n\\n"
-                "✅ Automatic Payment Verification\\n"
+                f"💳 UPI PAYMENT\n\nPlan: {plan_name}\nAmount: ₹{amount:g}\n"
+                f"Order ID: {order_id}\n\n📱 Scan QR to Pay\n"
+                "Use any UPI app to scan this QR code.\n\n"
+                f"⏳ Time remaining: {remaining // 60:02d}:{remaining % 60:02d}\n\n"
+                "✅ Automatic Payment Verification\n"
                 "Your plan activates automatically after successful payment."
             )
-            back_callback = (
-                "seller_upgrade_plan"
-                if str(tx.get("purpose") or "") == "seller_plan"
-                else "c_payment_back"
-            )
+            back_callback = "seller_upgrade_plan" if str(tx.get("purpose") or "") == "seller_plan" else "c_payment_back"
             await bot.edit_message_caption(
                 chat_id=chat_id,
                 message_id=message_id,
@@ -783,19 +878,12 @@ async def update_gram_payment_screens_job(batch_size: int = 200) -> int:
             )
             updated += 1
         except Exception as exc:
-            # Keep this at warning level: previous DEBUG-only logging hid the
-            # exact reason the countdown stayed at 05:00 in production logs.
-            logger.warning("Gram QR countdown edit failed transaction_id=%s error_type=%s error=%s",
-                           transaction_id, type(exc).__name__, str(exc)[:250])
-        finally:
-            if owned_bot:
-                try:
-                    await owned_bot.shutdown()
-                except Exception:
-                    pass
-
-    if screens:
-        logger.info("Gram QR countdown refresh scanned=%s updated=%s", len(screens), updated)
+            message = str(exc).lower()
+            if "message is not modified" not in message:
+                logger.warning(
+                    "Gram QR countdown update failed transaction_id=%s error_type=%s detail=%s",
+                    transaction_id, type(exc).__name__, str(exc)[:180],
+                )
     return updated
 
 
