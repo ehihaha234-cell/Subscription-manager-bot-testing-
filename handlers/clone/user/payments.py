@@ -132,7 +132,10 @@ async def handle(self, update, context, q, owner, action):
         # Seller-specific Gram credentials always take precedence. If they are
         # not enabled, inherit the platform owner's Gram gateway for clone users.
         use_owner_gram = bool(
-            not seller_gram_settings.get('enabled') and owner_gram_settings.get('enabled')
+            not seller_gram_settings.get('enabled')
+            and seller_gram_settings.get('use_owner_gateway', True)
+            and owner_gram_settings.get('enabled')
+            and owner_gram_settings.get('api_key')
         )
         if use_owner_gram:
             gateways['gram'] = dict(owner_gram_settings)
