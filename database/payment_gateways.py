@@ -256,7 +256,7 @@ async def list_pending_gram_transactions(limit: int = 100) -> list[dict]:
     safe_limit = max(1, min(int(limit), 500))
     cursor = _transactions().find({
         "gateway": "gram",
-        "status": {"$in": ["created", "pending", "initiated"]},
+        "status": {"$in": ["created", "pending", "initiated", "verification_pending"]},
         "gateway_order_id": {"$exists": True, "$nin": [None, ""]},
         "$or": [
             {"next_gateway_recovery_at": {"$exists": False}},
@@ -663,7 +663,7 @@ async def expire_due_razorpay_qr_transactions(limit: int = 100) -> list[dict]:
     now = datetime.now(timezone.utc)
     rows = await _transactions().find({
         "gateway": "razorpay",
-        "status": {"$in": ["created", "pending", "verification_pending"]},
+        "status": {"$in": ["created", "pending", "initiated", "verification_pending"]},
         "checkout_mode": "upi_qr",
         "qr_close_by": {"$lte": int(now.timestamp())},
         "fulfilled_at": {"$exists": False},
