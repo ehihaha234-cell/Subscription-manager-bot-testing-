@@ -113,32 +113,16 @@ async def handle(self, update, context, q, owner, action):
         # These reads are independent; fetch them together so the callback does
         # not wait through several sequential MongoDB round-trips.
         gateway_task = asyncio.create_task(get_gateway_config('seller', owner, decrypt=True))
-        # The platform owner's configured Gram gateway can be reused by clone
-        # bots when the individual seller has not configured Gram separately.
-        owner_gateway_task = asyncio.create_task(get_gateway_config('owner', 0, decrypt=True))
         settings_task = asyncio.create_task(get_seller_settings(owner))
         qr_task = asyncio.create_task(get_bot_payment_media(bot_id)) if bot_id else None
-        gateway_cfg, owner_gateway_cfg, s, qr_media = await asyncio.gather(
+        gateway_cfg, s, qr_media = await asyncio.gather(
             gateway_task,
-            owner_gateway_task,
             settings_task,
             qr_task if qr_task is not None else asyncio.sleep(0, result={"file_id": "", "media_type": "photo"}),
         )
         qr_file_id = str((qr_media or {}).get("file_id") or "")
         qr_media_type = str((qr_media or {}).get("media_type") or "photo")
         gateways = dict(gateway_cfg.get('gateways') or {})
-        seller_gram_settings = gateways.get('gram') or {}
-        owner_gram_settings = ((owner_gateway_cfg.get('gateways') or {}).get('gram') or {})
-        # Seller-specific Gram credentials always take precedence. If they are
-        # not enabled, inherit the platform owner's Gram gateway for clone users.
-        use_owner_gram = bool(
-            not seller_gram_settings.get('enabled')
-            and seller_gram_settings.get('use_owner_gateway', True)
-            and owner_gram_settings.get('enabled')
-            and owner_gram_settings.get('api_key')
-        )
-        if use_owner_gram:
-            gateways['gram'] = dict(owner_gram_settings)
         razorpay_settings = gateways.get('razorpay') or {}
         if (razorpay_settings.get('enabled') and
                 str(razorpay_settings.get('checkout_mode') or 'payment_link').lower() == 'upi_qr' and
@@ -187,12 +171,6 @@ async def handle(self, update, context, q, owner, action):
                     'seller_account_id': int(self.seller_account(context)),
                     'group_id': str(plan.get('group_id') or ''),
                     'target_chat_ids': [int(x) for x in (plan.get('target_chat_ids') or [])],
-                    # Keep the transaction in seller scope for subscription
-                    # fulfilment, but record where the Gram credentials live.
-                    **({
-                        'gateway_config_scope': 'owner',
-                        'gateway_config_owner_id': 0,
-                    } if gateway == 'gram' and use_owner_gram else {}),
                 },
             )
             tracked_gateway_tx_id = str(tx.get('transaction_id') or '')
