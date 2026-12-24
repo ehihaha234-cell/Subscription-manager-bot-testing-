@@ -1798,25 +1798,38 @@ async def expire_razorpay_qr_transactions_job() -> int:
 
 
 async def _delete_pending_payment_message(tx: dict) -> None:
-    """Remove the QR/payment screen before the automatic success message."""
+    """Remove the original payment screen using the bot that sent it."""
     chat_id = int(tx.get("payment_message_chat_id") or tx.get("payer_user_id") or 0)
     message_id = int(tx.get("payment_message_id") or 0)
-    if not chat_id or not message_id:
+    if not chat_id or not message_id or tx.get("payment_message_deleted_at"):
         return
     try:
-        from services.bot_manager import bot_manager
-        data_owner_id = int((tx.get("metadata") or {}).get("data_owner_id") or tx.get("owner_id") or 0)
-        bot_id = int((tx.get("metadata") or {}).get("bot_id") or 0)
-        running = bot_manager.get_running(data_owner_id) or (bot_manager.get_running(bot_id) if bot_id else None)
-        if not running:
-            record = await get_bot_by_data_owner_id(data_owner_id)
-            if record:
-                started = await bot_manager.start_bot(int(record.get("bot_id") or bot_id or 0))
-                running = (bot_manager.get_running(data_owner_id) or (bot_manager.get_running(bot_id) if bot_id else None)) if started else None
-        if not running:
-            return
-        await running.application.bot.delete_message(chat_id=chat_id, message_id=message_id)
-        await update_gateway_transaction(tx["transaction_id"], payment_message_deleted_at=datetime.now(timezone.utc))
+        if str(tx.get("gateway") or "").strip().lower() == "gram":
+            # Gram seller-plan QR messages are sent by the main SaaS bot
+            # (scope="owner"), while clone subscription QR messages are sent
+            # by the exact clone bot. Reuse the same resolver as the countdown.
+            bot = await _get_gram_payment_screen_bot(tx)
+            if bot is None:
+                raise GatewayError("Telegram bot for the Gram payment screen is unavailable")
+        else:
+            from services.bot_manager import bot_manager
+            data_owner_id = int((tx.get("metadata") or {}).get("data_owner_id") or tx.get("owner_id") or 0)
+            bot_id = int((tx.get("metadata") or {}).get("bot_id") or 0)
+            running = bot_manager.get_running(data_owner_id) or (bot_manager.get_running(bot_id) if bot_id else None)
+            if not running:
+                record = await get_bot_by_data_owner_id(data_owner_id)
+                if record:
+                    started = await bot_manager.start_bot(int(record.get("bot_id") or bot_id or 0))
+                    running = (bot_manager.get_running(data_owner_id) or (bot_manager.get_running(bot_id) if bot_id else None)) if started else None
+            if not running:
+                raise GatewayError("Telegram bot for the payment screen is unavailable")
+            bot = running.application.bot
+
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+        await update_gateway_transaction(
+            tx["transaction_id"],
+            payment_message_deleted_at=datetime.now(timezone.utc),
+        )
     except Exception:
         logger.exception("Could not delete pending payment message transaction_id=%s", tx.get("transaction_id"))
 
@@ -1866,6 +1879,11 @@ async def fulfill_transaction(tx: dict) -> None:
         )
         if not fulfilled:
             return
+
+        # Remove the successful Gram QR payment screen before sending the
+        # automatic payment verification receipt. Other gateways are unchanged.
+        if str(tx.get("gateway") or "").strip().lower() == "gram":
+            await _delete_pending_payment_message(tx)
 
         # All seller-plan messages are emitted here, after fulfillment is saved.
         # Separate atomic notification claims guarantee exactly one message for
