@@ -23,30 +23,69 @@ async def handle(self, update, context, q, owner, staff, a, role):
         gateway = a.replace('a_pg_view_', '')
         cfg = await get_gateway_config('seller', owner, decrypt=True)
         g = (cfg.get('gateways') or {}).get(gateway, {})
-        if gateway == 'gram':
-            details = (
-                f"API Key: {('Added' if g.get('api_key') else 'Not added')}\n"
-                f"Environment: {('TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE')}\n"
-                "QR Validity: 5 minutes\n"
-                "Payment Verification: Automatic (5 seconds)"
-            )
-            await q.edit_message_text(
-                f"💳 Gram UPI Gateway\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
-                    [InlineKeyboardButton('🔑 Set / Replace API Key', callback_data='a_pg_creds_gram')],
-                    [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_gram')],
-                    [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
-                ]),
-            )
-            return True
         if gateway == 'razorpay':
             await q.edit_message_text(_seller_razorpay_text(g), reply_markup=_seller_razorpay_keyboard(bool(g.get('enabled')), str(g.get('checkout_mode') or 'payment_link')))
+            return True
+        if gateway == 'gram':
+            webhook_active = bool(g.get('webhook_enabled') and g.get('webhook_secret'))
+            webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL and webhook_active else ""
+            details = (
+                f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
+                f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
+                f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
+                f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\n"
+                + (f"Webhook URL:\n{webhook_url}\n" if webhook_url else "")
+                + ("" if webhook_active else "\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
+            )
+            rows = [
+                [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
+                [InlineKeyboardButton('🔑 Set / Replace API Key', callback_data='a_pg_creds_gram')],
+                [InlineKeyboardButton('🔗 Set Webhook (Optional)', callback_data='a_pg_gram_webhook')],
+            ]
+            if webhook_active:
+                rows.append([InlineKeyboardButton('🗑 Remove Webhook', callback_data='a_pg_gram_remove_webhook')])
+            rows += [
+                [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_gram')],
+                [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
+            ]
+            await q.edit_message_text(
+                f"💳 Gram UPI\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
+                reply_markup=InlineKeyboardMarkup(rows),
+                disable_web_page_preview=True,
+            )
             return True
         if gateway == 'payu':
             details = f"Client ID: {('Added' if g.get('client_id') else 'Not added')}\nClient Secret: {('Added' if g.get('client_secret') else 'Not added')}\nMerchant ID: {('Added' if g.get('merchant_id') else 'Not added')}\nMode: {('TEST / SANDBOX' if str(g.get('mode') or 'live').lower() == 'test' else 'LIVE')}"
             next_mode = 'live' if str(g.get('mode') or 'live').lower() == 'test' else 'test'
             await q.edit_message_text(f"💳 PayU\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_payu')], [InlineKeyboardButton('🧪 Switch to ' + ('LIVE' if next_mode == 'live' else 'TEST / SANDBOX'), callback_data='a_pg_mode_payu_' + next_mode)], [InlineKeyboardButton('🔑 Set / Replace Credentials', callback_data='a_pg_creds_payu')], [InlineKeyboardButton('🔎 Validate Settings', callback_data='a_pg_testconn_payu')], [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')]]))
+            return True
+        if gateway == 'gram':
+            webhook_active = bool(g.get('webhook_enabled') and g.get('webhook_secret'))
+            webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL and webhook_active else ""
+            details = (
+                f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\\n"
+                f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\\n"
+                f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\\n"
+                f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\\n"
+                + (f"Webhook URL:\\n{webhook_url}\\n" if webhook_url else "")
+                + ("" if webhook_active else "\\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
+            )
+            rows = [
+                [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
+                [InlineKeyboardButton('🔑 Set / Replace API Key', callback_data='a_pg_creds_gram')],
+                [InlineKeyboardButton('🔗 Set Webhook (Optional)', callback_data='a_pg_gram_webhook')],
+            ]
+            if webhook_active:
+                rows.append([InlineKeyboardButton('🗑 Remove Webhook', callback_data='a_pg_gram_remove_webhook')])
+            rows += [
+                [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_gram')],
+                [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
+            ]
+            await q.edit_message_text(
+                f"💳 Gram UPI\\n\\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\\n{details}",
+                reply_markup=InlineKeyboardMarkup(rows),
+                disable_web_page_preview=True,
+            )
             return True
         details = f"Client ID: {('Added' if g.get('client_id') else 'Not added')}\nClient Secret: {('Added' if g.get('client_secret') else 'Not added')}\nMode: {('TEST / SANDBOX' if str(g.get('mode') or 'live').lower() == 'test' else 'LIVE')}"
         next_mode = 'live' if str(g.get('mode') or 'live').lower() == 'test' else 'test'
@@ -96,34 +135,42 @@ async def handle(self, update, context, q, owner, staff, a, role):
         cfg = await get_gateway_config('seller', owner, decrypt=True)
         g = (cfg.get('gateways') or {}).get(gateway, {})
         try:
-            if gateway == 'gram' and not g.get('api_key'):
-                await q.answer('Set Gram API Key first', show_alert=True)
-                return True
             await save_gateway_config('seller', owner, gateway, {'enabled': not bool(g.get('enabled'))})
         except Exception as exc:
             await q.answer(str(exc), show_alert=True)
             return True
         cfg = await get_gateway_config('seller', owner, decrypt=True)
         g = (cfg.get('gateways') or {}).get(gateway, {})
-        if gateway == 'gram':
-            details = (
-                f"API Key: {('Added' if g.get('api_key') else 'Not added')}\n"
-                f"Environment: {('TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE')}\n"
-                "QR Validity: 5 minutes\n"
-                "Payment Verification: Automatic (5 seconds)"
-            )
-            await q.edit_message_text(
-                f"💳 Gram UPI Gateway\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
-                    [InlineKeyboardButton('🔑 Set / Replace API Key', callback_data='a_pg_creds_gram')],
-                    [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_gram')],
-                    [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
-                ]),
-            )
-            return True
         if gateway == 'razorpay':
             await q.edit_message_text(_seller_razorpay_text(g), reply_markup=_seller_razorpay_keyboard(bool(g.get('enabled')), str(g.get('checkout_mode') or 'payment_link')))
+            return True
+        if gateway == 'gram':
+            webhook_active = bool(g.get('webhook_enabled') and g.get('webhook_secret'))
+            webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL and webhook_active else ""
+            details = (
+                f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
+                f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
+                f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
+                f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\n"
+                + (f"Webhook URL:\n{webhook_url}\n" if webhook_url else "")
+                + ("" if webhook_active else "\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
+            )
+            rows = [
+                [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
+                [InlineKeyboardButton('🔑 Set / Replace API Key', callback_data='a_pg_creds_gram')],
+                [InlineKeyboardButton('🔗 Set Webhook (Optional)', callback_data='a_pg_gram_webhook')],
+            ]
+            if webhook_active:
+                rows.append([InlineKeyboardButton('🗑 Remove Webhook', callback_data='a_pg_gram_remove_webhook')])
+            rows += [
+                [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_gram')],
+                [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
+            ]
+            await q.edit_message_text(
+                f"💳 Gram UPI\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
+                reply_markup=InlineKeyboardMarkup(rows),
+                disable_web_page_preview=True,
+            )
             return True
         details = f"Client ID: {('Added' if g.get('client_id') else 'Not added')}\nClient Secret: {('Added' if g.get('client_secret') else 'Not added')}\nMode: {('TEST / SANDBOX' if str(g.get('mode') or 'live').lower() == 'test' else 'LIVE')}"
         next_mode = 'live' if str(g.get('mode') or 'live').lower() == 'test' else 'test'
@@ -162,6 +209,39 @@ async def handle(self, update, context, q, owner, staff, a, role):
             text = '🧪 Razorpay Webhook Test\n\nNo valid webhook has been received yet.\n\nSend a test webhook from Razorpay Dashboard or complete a test payment, then tap Check Again.'
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Check Again', callback_data='a_pg_test_webhook')], [InlineKeyboardButton('📖 Setup Guide', callback_data='a_pg_webhook_guide')], [InlineKeyboardButton('⬅ Back', callback_data='a_pg_webhook_setup')]]))
         return True
+    if a == 'a_pg_gram_webhook':
+        context.user_data.clear()
+        context.user_data['wait_pg_gram_webhook_secret'] = True
+        await q.edit_message_text(
+            '🔗 Set Gram Webhook (Optional)\\n\\nSend the Webhook Secret configured in your Gram gateway dashboard.\\nThe same secret is stored securely and used to authenticate webhook requests.',
+            reply_markup=self.back('a_pg_view_gram'),
+        )
+        return True
+    if a == 'a_pg_gram_remove_webhook':
+        await save_gateway_config('seller', owner, 'gram', {
+            'webhook_secret': '',
+            'webhook_enabled': False,
+        })
+        cfg = await get_gateway_config('seller', owner, decrypt=True)
+        g = (cfg.get('gateways') or {}).get('gram', {})
+        details = (
+            f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\\n"
+            f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\\n"
+            "Webhook: Optional / Not configured\\n"
+            "Verification: API polling: 5–10–20–30–30 sec, then repeat 30 sec\\n"
+            "⚠️ Without webhook, more Gram API requests and slight verification delay."
+        )
+        await q.edit_message_text(
+            f"💳 Gram UPI\\n\\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\\n{details}",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
+                [InlineKeyboardButton('🔑 Set / Replace API Key', callback_data='a_pg_creds_gram')],
+                [InlineKeyboardButton('🔗 Set Webhook (Optional)', callback_data='a_pg_gram_webhook')],
+                [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_gram')],
+                [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
+            ]),
+        )
+        return True
     if a.startswith('a_pg_testconn_'):
         gateway = a.replace('a_pg_testconn_', '')
         try:
@@ -174,7 +254,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
         gateway = a.replace('a_pg_creds_', '')
         context.user_data.clear()
         context.user_data['wait_pg_credentials'] = gateway
-        help_text = {'razorpay': 'KEY_ID | KEY_SECRET', 'cashfree': 'CLIENT_ID | CLIENT_SECRET', 'payu': 'CLIENT_ID | CLIENT_SECRET | MERCHANT_ID', 'gram': 'GRAM API KEY'}[gateway]
+        help_text = {'razorpay': 'KEY_ID | KEY_SECRET', 'cashfree': 'CLIENT_ID | CLIENT_SECRET', 'payu': 'CLIENT_ID | CLIENT_SECRET | MERCHANT_ID', 'gram': 'Gram UPI API Key'}[gateway]
         await q.edit_message_text(f'Send credentials in one message:\n{help_text}', reply_markup=self.back(f'a_pg_view_{gateway}'))
         return True
     if a == 'a_pg_history':
