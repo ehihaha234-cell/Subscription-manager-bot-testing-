@@ -588,7 +588,7 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
         return False, "expired"
     if tx.get("status") == "fulfilled" or tx.get("fulfilled_at") is not None:
         return True, "already processed"
-    cfg = await get_gateway_config(tx['scope'], tx['owner_id'], decrypt=True)
+    cfg = await _get_transaction_gateway_config(tx, decrypt=True)
     settings = (cfg.get("gateways") or {}).get("gram") or {}
     api_key = str(settings.get("api_key") or "").strip()
     order_id = str(tx.get("gram_order_id") or tx.get("gateway_order_id") or "")
@@ -600,9 +600,16 @@ async def verify_and_fulfill_gram_status(transaction_id: str) -> tuple[bool, str
     details = data.get("data") or {}
     state = str(details.get("status") or "").upper()
     if state == "PENDING":
+        attempt = int(tx.get("gram_poll_attempt") or 0) + 1
+        # Initial check is scheduled 5 seconds after QR creation. Subsequent
+        # checks back off 10, 20, then 30 seconds and repeat every 30 seconds.
+        delays = (10, 20, 30, 30)
+        delay = delays[min(attempt - 1, len(delays) - 1)]
         await update_gateway_transaction(
-            transaction_id, status="pending",
-            next_gateway_recovery_at=datetime.now(timezone.utc) + timedelta(seconds=5),
+            transaction_id,
+            status="pending",
+            gram_poll_attempt=attempt,
+            next_gateway_recovery_at=datetime.now(timezone.utc) + timedelta(seconds=delay),
             last_gateway_verification={"status": state, "message": str(data.get("message") or "")[:200]},
         )
         return False, "pending"
@@ -1037,6 +1044,8 @@ async def poll_gram_pending_transactions_job(batch_size: int = 100) -> int:
         transaction_id = str(tx.get("transaction_id") or "")
         if not transaction_id:
             continue
+        if bool(tx.get("gram_webhook_mode")):
+            continue
         try:
             verified, _ = await verify_and_fulfill_gram_status(transaction_id)
             processed += int(bool(verified))
@@ -1089,8 +1098,16 @@ async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> di
     raise GatewayError(f"Connection test for {gateway.title()} is not enabled in this launch version")
 
 
+async def _get_transaction_gateway_config(transaction: dict, decrypt: bool = True) -> dict:
+    """Load credentials from the transaction's own Owner or Seller scope."""
+    return await get_gateway_config(
+        str(transaction.get("scope") or "seller"),
+        int(transaction.get("owner_id") or 0),
+        decrypt=decrypt,
+    )
+
 async def create_checkout(transaction: dict) -> dict:
-    cfg = await get_gateway_config(transaction['scope'], transaction['owner_id'], decrypt=True)
+    cfg = await _get_transaction_gateway_config(transaction, decrypt=True)
     gateway = transaction["gateway"]
     settings = (cfg.get("gateways") or {}).get(gateway) or {}
     if not settings.get("enabled"):
@@ -1103,6 +1120,8 @@ async def create_checkout(transaction: dict) -> dict:
         result = await _create_payu(transaction, settings)
     elif gateway == "gram":
         result = await _create_gram(transaction, settings)
+        result["gram_webhook_mode"] = bool(settings.get("webhook_enabled") and settings.get("webhook_secret"))
+        result["gram_poll_attempt"] = 0
     elif gateway == "phonepe":
         result = await _create_phonepe(transaction, settings)
     elif gateway == "paytm":
