@@ -256,6 +256,7 @@ async def list_pending_gram_transactions(limit: int = 100) -> list[dict]:
     safe_limit = max(1, min(int(limit), 500))
     cursor = _transactions().find({
         "gateway": "gram",
+        "gram_webhook_mode": {"$ne": True},
         "status": {"$in": ["created", "pending", "initiated", "verification_pending"]},
         "gateway_order_id": {"$exists": True, "$nin": [None, ""]},
         "$or": [
