@@ -302,6 +302,29 @@ class CloneLiveSupportMixin:
             if context.user_data.get("wait_qr"):
                 await update.effective_message.reply_text("🖼 Please send the QR image or video file, or use Back to cancel.")
                 return
+            if context.user_data.get("wait_pg_gram_webhook_secret"):
+                try:
+                    if not text:
+                        raise ValueError("Webhook Secret cannot be empty")
+                    await save_gateway_config("seller", owner, "gram", {
+                        "webhook_secret": text,
+                        "webhook_enabled": True,
+                    })
+                    context.user_data.clear()
+                    cfg = await get_gateway_config("seller", owner, decrypt=True)
+                    g = (cfg.get("gateways") or {}).get("gram", {})
+                    webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL else "PUBLIC_BASE_URL is not configured"
+                    await update.effective_message.reply_text(
+                        "✅ Gram Webhook configured successfully.\\n\\n"
+                        f"Webhook URL:\\n{webhook_url}\\n\\n"
+                        "Regular API polling is disabled for new Gram payments. "
+                        "One final API verification runs at QR expiry.",
+                        reply_markup=self.back("a_pg_view_gram"),
+                        disable_web_page_preview=True,
+                    )
+                except Exception as exc:
+                    await update.effective_message.reply_text(f"❌ {exc}")
+                return
             if context.user_data.get("wait_pg_webhook_secret"):
                 try:
                     if not text:
