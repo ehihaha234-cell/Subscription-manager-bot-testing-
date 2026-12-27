@@ -267,7 +267,8 @@ def gram_webhook(scope, owner_id):
         tx = _run(get_transaction_by_gateway_order("gram", order_id))
         if not tx or tx.get("scope") != scope or int(tx.get("owner_id") or 0) != int(owner_id):
             return "unknown order", 404
-        if float(payload.get("amount") or 0) != float(tx.get("amount") or 0):
+        expected_amount = float(tx.get("gram_amount") or tx.get("amount") or 0)
+        if abs(float(payload.get("amount") or 0) - expected_amount) > 0.009:
             return "amount mismatch", 400
         from services.payment_gateways import verify_and_fulfill_gram_status
         _run(verify_and_fulfill_gram_status(tx["transaction_id"]), timeout=60)
