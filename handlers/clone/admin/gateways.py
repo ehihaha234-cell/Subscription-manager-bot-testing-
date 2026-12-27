@@ -33,7 +33,6 @@ async def handle(self, update, context, q, owner, staff, a, role):
                 f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
                 f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
                 f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
-                f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\n"
                 + (f"Webhook URL:\n{webhook_url}\n" if webhook_url else "")
                 + ("" if webhook_active else "\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
             )
@@ -151,7 +150,6 @@ async def handle(self, update, context, q, owner, staff, a, role):
                 f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
                 f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
                 f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
-                f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\n"
                 + (f"Webhook URL:\n{webhook_url}\n" if webhook_url else "")
                 + ("" if webhook_active else "\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
             )
@@ -228,7 +226,6 @@ async def handle(self, update, context, q, owner, staff, a, role):
             f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\\n"
             f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\\n"
             "Webhook: Optional / Not configured\\n"
-            "Verification: API polling: 5–10–20–30–30 sec, then repeat 30 sec\\n"
             "⚠️ Without webhook, more Gram API requests and slight verification delay."
         )
         await q.edit_message_text(
