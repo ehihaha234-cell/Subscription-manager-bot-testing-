@@ -253,22 +253,24 @@ def gram_webhook(scope, owner_id):
             return "bad signature", 401
         event = str(payload.get("event") or request.headers.get("X-Gram-Event") or "")
         order_id = str(payload.get("order_id") or "").strip()
+        from database.payment_gateways import mark_valid_webhook_received, update_gateway_transaction
+        _run(mark_valid_webhook_received(scope, owner_id, "gram"))
         if event == "test":
             return "ok", 200
         if event == "payment.expired":
-            if order_id:
-                tx = _run(get_transaction_by_gateway_order("gram", order_id))
-                if tx and tx.get("status") not in {"paid", "fulfilled"}:
-                    from database.payment_gateways import mark_transaction_expired
-                    _run(mark_transaction_expired(tx["transaction_id"]))
+            # The QR countdown worker owns expiry UI and performs the one-time
+            # final API fallback exactly at the local QR deadline.
             return "ok", 200
         if event != "payment.success" or not order_id:
             return "ignored", 200
         tx = _run(get_transaction_by_gateway_order("gram", order_id))
         if not tx or tx.get("scope") != scope or int(tx.get("owner_id") or 0) != int(owner_id):
             return "unknown order", 404
-        expected_amount = float(tx.get("gram_amount") or tx.get("amount") or 0)
-        if abs(float(payload.get("amount") or 0) - expected_amount) > 0.009:
+        expected_amount = tx.get("gram_amount") or tx.get("amount")
+        try:
+            if abs(float(payload.get("amount") or 0) - float(expected_amount or 0)) > 0.01:
+                return "amount mismatch", 400
+        except (TypeError, ValueError):
             return "amount mismatch", 400
         from services.payment_gateways import verify_and_fulfill_gram_status
         _run(verify_and_fulfill_gram_status(tx["transaction_id"]), timeout=60)
