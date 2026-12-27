@@ -1532,7 +1532,31 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     )
                     rows.append([InlineKeyboardButton("💳 Pay Now", url=checkout.get("checkout_url"))])
             except GatewayError as exc:
-                text = f"❌ Gateway error: {exc}"
+                # Owner gateway failure details stay private; the seller sees
+                # only a clean unavailable state and any other configured methods.
+                try:
+                    for admin_id in ADMIN_IDS:
+                        try:
+                            await context.bot.send_message(
+                                chat_id=int(admin_id),
+                                text=(
+                                    "⚠️ Owner Payment Gateway Checkout Failed\\n\\n"
+                                    f"Gateway: {gateway.title()}\\n"
+                                    f"Plan: {plan.get('name') or 'Seller plan'}\\n"
+                                    f"Customer ID: {int(owner_id)}\\n"
+                                    f"Reason: {str(exc)[:1200]}"
+                                ),
+                            )
+                        except Exception:
+                            logger.exception("Could not notify platform admin about owner checkout failure")
+                except Exception:
+                    logger.exception("Could not dispatch owner checkout failure notification")
+                text = "⚠️ Payment Not Available"
+                for fallback_gateway in enabled_gateways[1:]:
+                    rows.append([InlineKeyboardButton(
+                        f"💳 {fallback_gateway.title()}",
+                        callback_data=f"pgsp_{fallback_gateway}_{request_type}_{plan_id}",
+                    )])
 
         if stars_enabled and stars_price > 0:
             rows.append([InlineKeyboardButton(

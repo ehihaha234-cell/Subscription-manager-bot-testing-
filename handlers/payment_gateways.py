@@ -521,7 +521,40 @@ async def seller_plan_gateway_callback(update: Update, context: ContextTypes.DEF
     try:
         checkout = await create_checkout(tx)
     except GatewayError as exc:
-        await q.edit_message_text(f"❌ Gateway error: {exc}", reply_markup=_kb([[InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")]]))
+        # Technical details are sent privately to platform administrators only.
+        try:
+            from config import ADMIN_IDS
+            for admin_id in ADMIN_IDS:
+                try:
+                    await context.bot.send_message(
+                        chat_id=int(admin_id),
+                        text=(
+                            "⚠️ Owner Payment Gateway Checkout Failed\\n\\n"
+                            f"Gateway: {gateway.title()}\\n"
+                            f"Plan: {plan.get('name') or 'Seller plan'}\\n"
+                            f"Customer ID: {int(q.from_user.id)}\\n"
+                            f"Reason: {str(exc)[:1200]}"
+                        ),
+                    )
+                except Exception:
+                    logger.exception("Could not notify platform admin about checkout failure")
+        except Exception:
+            logger.exception("Could not dispatch owner gateway failure notification")
+        current_cfg = await get_gateway_config("owner", 0, decrypt=False)
+        current_gateways = dict(current_cfg.get("gateways") or {})
+        fallback_rows = [
+            [InlineKeyboardButton(
+                f"💳 {candidate.title()}",
+                callback_data=f"pgsp_{candidate}_{request_type}_{plan_id}",
+            )]
+            for candidate in SUPPORTED_GATEWAYS
+            if candidate != gateway and bool((current_gateways.get(candidate) or {}).get("enabled"))
+        ]
+        fallback_rows.append([InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")])
+        await q.edit_message_text(
+            "⚠️ Payment Not Available",
+            reply_markup=_kb(fallback_rows),
+        )
         return
     if gateway == "gram":
         qr_url = str(checkout.get("qr_image_url") or "").strip()
