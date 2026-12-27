@@ -194,7 +194,6 @@ def _gateway_header(scope: str, gateway: str, gcfg: dict) -> str:
             f"API Key: {'Added ✅' if gcfg.get('api_key') else 'Not added ❌'}\n"
             f"Environment: {'TEST / SANDBOX' if str(gcfg.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
             f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
-            f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\n"
             + ("" if webhook_active else "⚠️ Without webhook, more Gram API requests and slight verification delay.")
         )
     elif gateway == "payu":
