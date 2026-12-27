@@ -23,6 +23,23 @@ def _business_send_kwargs(query):
     return {"business_connection_id": str(connection_id)} if connection_id else {}
 
 
+
+async def _notify_seller_gateway_failure(bot, owner_id: int, gateway: str, reason: str, plan: dict, payer_id: int):
+    """Send the technical checkout failure privately to this clone's seller only."""
+    try:
+        await bot.send_message(
+            chat_id=int(owner_id),
+            text=(
+                "⚠️ Payment Gateway Checkout Failed\n\n"
+                f"Gateway: {gateway.title()}\n"
+                f"Plan: {str(plan.get('name') or 'Plan')}\n"
+                f"Customer ID: {int(payer_id)}\n"
+                f"Reason: {str(reason)[:1200]}"
+            ),
+        )
+    except Exception:
+        logger.exception("Could not notify seller about gateway checkout failure owner_id=%s gateway=%s", owner_id, gateway)
+
 def _razorpay_qr_photo(checkout: dict):
     """Build the QR locally from Razorpay's returned UPI URI; no image download."""
     content = str(checkout.get("qr_image_content") or "").strip()
@@ -271,7 +288,15 @@ async def handle(self, update, context, q, owner, action):
                 )
                 rows.append([InlineKeyboardButton('💳 Pay Now', url=checkout.get('checkout_url'))])
             except GatewayError as exc:
-                text = f'❌ Gateway error: {exc}'
+                await _notify_seller_gateway_failure(
+                    context.bot, owner, gateway, str(exc), plan, int(q.from_user.id)
+                )
+                text = "⚠️ Payment Not Available"
+                for fallback_gateway in enabled[1:]:
+                    rows.append([InlineKeyboardButton(
+                        f"💳 {fallback_gateway.title()}",
+                        callback_data=f"c_pg_{fallback_gateway}_{plan['plan_id']}",
+                    )])
         stars_price = int(plan.get('stars_price', 0) or 0)
         if stars_enabled and stars_price > 0:
             rows.append([InlineKeyboardButton(
@@ -579,7 +604,24 @@ async def handle(self, update, context, q, owner, action):
                 payment_message_id=int(q.message.message_id), payment_message_type='text',
             )
         except GatewayError as exc:
-            await self.safe_query_message(q, f'❌ Gateway error: {exc}', back_keyboard)
+            await _notify_seller_gateway_failure(
+                context.bot, owner, gateway, str(exc), plan, int(q.from_user.id)
+            )
+            gateway_cfg = await get_gateway_config('seller', owner, decrypt=False)
+            configured = dict(gateway_cfg.get('gateways') or {})
+            fallback_rows = [
+                [InlineKeyboardButton(
+                    f"💳 {candidate.title()}",
+                    callback_data=f"c_pg_{candidate}_{plan_id}",
+                )]
+                for candidate in SUPPORTED_GATEWAYS
+                if candidate != gateway and bool((configured.get(candidate) or {}).get('enabled'))
+            ]
+            fallback_rows.append([InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')])
+            await self.safe_query_message(
+                q, "⚠️ Payment Not Available",
+                InlineKeyboardMarkup(fallback_rows),
+            )
         return True
         await self.safe_query_message(q, f"💳 {gateway.title()} Secure Payment\n\nPlan: {plan['name']}\nAmount: {format_currency(currency, plan['price'])}\nTransaction: {tx['transaction_id']}\n\nPayment verify hote hi subscription automatically activate hogi.", InlineKeyboardMarkup([[InlineKeyboardButton('💳 Pay Now', url=checkout.get('checkout_url'))], [InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')]]))
         return True
