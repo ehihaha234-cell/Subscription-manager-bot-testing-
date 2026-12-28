@@ -1,6 +1,8 @@
 """Focused clone-bot feature mixin; behavior preserved from services.bot_manager."""
 
 from handlers.common.clone_context import *
+from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
+import html
 from handlers.clone.manual_payment_ui import render_clone_manual_payment_editor
 from handlers.clone.admin.live_support import _live_support_parse_buttons
 from uuid import uuid4
@@ -314,12 +316,23 @@ class CloneLiveSupportMixin:
                     cfg = await get_gateway_config("seller", owner, decrypt=True)
                     g = (cfg.get("gateways") or {}).get("gram", {})
                     webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL else "PUBLIC_BASE_URL is not configured"
+                    url_is_valid = bool(PUBLIC_BASE_URL)
+                    url_display = (
+                        f'<a href="{html.escape(webhook_url, quote=True)}">{html.escape(webhook_url)}</a>'
+                        if url_is_valid else html.escape(webhook_url)
+                    )
+                    reply_markup = InlineKeyboardMarkup([
+                        [InlineKeyboardButton("📋 Copy Webhook URL", copy_text=CopyTextButton(text=webhook_url))]
+                        if url_is_valid else [InlineKeyboardButton("⬅ Back", callback_data="a_pg_view_gram")],
+                        *([[InlineKeyboardButton("⬅ Back", callback_data="a_pg_view_gram")]] if url_is_valid else []),
+                    ])
                     await update.effective_message.reply_text(
-                        "✅ Gram Webhook configured successfully.\\n\\n"
-                        f"Webhook URL:\\n{webhook_url}\\n\\n"
+                        "✅ Gram Webhook configured successfully.\n\n"
+                        f"Webhook URL:\n{url_display}\n\n"
                         "Regular API polling is disabled for new Gram payments. "
                         "One final API verification runs at QR expiry.",
-                        reply_markup=self.back("a_pg_view_gram"),
+                        reply_markup=reply_markup,
+                        parse_mode="HTML",
                         disable_web_page_preview=True,
                     )
                 except Exception as exc:
