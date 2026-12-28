@@ -1,7 +1,7 @@
 """Focused clone-bot feature mixin; behavior preserved from services.bot_manager."""
 
 from handlers.common.clone_context import *
-from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 import html
 from handlers.clone.manual_payment_ui import render_clone_manual_payment_editor
 from handlers.clone.admin.live_support import _live_support_parse_buttons
@@ -322,9 +322,7 @@ class CloneLiveSupportMixin:
                         if url_is_valid else html.escape(webhook_url)
                     )
                     reply_markup = InlineKeyboardMarkup([
-                        [InlineKeyboardButton("📋 Copy Webhook URL", copy_text=CopyTextButton(text=webhook_url))]
-                        if url_is_valid else [InlineKeyboardButton("⬅ Back", callback_data="a_pg_view_gram")],
-                        *([[InlineKeyboardButton("⬅ Back", callback_data="a_pg_view_gram")]] if url_is_valid else []),
+                        [InlineKeyboardButton("⬅ Back", callback_data="a_pg_view_gram")]
                     ])
                     await update.effective_message.reply_text(
                         "✅ Gram Webhook configured successfully.\n\n"
