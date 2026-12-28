@@ -68,16 +68,16 @@ async def handle(self, update, context, q, owner, staff, a, role):
             webhook_active = bool(g.get('webhook_enabled') and g.get('webhook_secret'))
             webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL and webhook_active else ""
             url_line = (
-                f'Webhook URL: <a href="{html.escape(webhook_url, quote=True)}">{html.escape(webhook_url)}</a>\\n'
+                f'Webhook URL: <a href="{html.escape(webhook_url, quote=True)}">{html.escape(webhook_url)}</a>\n'
                 if webhook_url else ""
             )
             details = (
-                f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\\n"
-                f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\\n"
-                f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\\n"
-                f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\\n"
+                f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
+                f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
+                f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
+                f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\n"
                 + url_line
-                + ("" if webhook_active else "\\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
+                + ("" if webhook_active else "\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
             )
             rows = [
                 [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
@@ -238,9 +238,9 @@ async def handle(self, update, context, q, owner, staff, a, role):
         cfg = await get_gateway_config('seller', owner, decrypt=True)
         g = (cfg.get('gateways') or {}).get('gram', {})
         details = (
-            f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\\n"
-            f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\\n"
-            "Webhook: Optional / Not configured\\n"
+            f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
+            f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
+            "Webhook: Optional / Not configured\n"
             "⚠️ Without webhook, more Gram API requests and slight verification delay."
         )
         await q.edit_message_text(
