@@ -1,6 +1,8 @@
 """Feature callback handler extracted from the legacy clone callback router."""
 
 from handlers.common.clone_context import *
+from telegram import CopyTextButton
+import html
 
 
 async def handle(self, update, context, q, owner, staff, a, role):
@@ -29,11 +31,15 @@ async def handle(self, update, context, q, owner, staff, a, role):
         if gateway == 'gram':
             webhook_active = bool(g.get('webhook_enabled') and g.get('webhook_secret'))
             webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL and webhook_active else ""
+            url_line = (
+                f'Webhook URL: <a href="{html.escape(webhook_url, quote=True)}">{html.escape(webhook_url)}</a>\n'
+                if webhook_url else ""
+            )
             details = (
                 f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
                 f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
                 f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
-                + (f"Webhook URL:\n{webhook_url}\n" if webhook_url else "")
+                + url_line
                 + ("" if webhook_active else "\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
             )
             rows = [
@@ -43,6 +49,8 @@ async def handle(self, update, context, q, owner, staff, a, role):
             ]
             if webhook_active:
                 rows.append([InlineKeyboardButton('🗑 Remove Webhook', callback_data='a_pg_gram_remove_webhook')])
+            if webhook_active and webhook_url:
+                rows.append([InlineKeyboardButton('📋 Copy Webhook URL', copy_text=CopyTextButton(text=webhook_url))])
             rows += [
                 [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_gram')],
                 [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
@@ -50,6 +58,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
             await q.edit_message_text(
                 f"💳 Gram UPI\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
                 reply_markup=InlineKeyboardMarkup(rows),
+                parse_mode='HTML' if webhook_active and webhook_url else None,
                 disable_web_page_preview=True,
             )
             return True
@@ -66,7 +75,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
                 f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\\n"
                 f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\\n"
                 f"Verification: {'Webhook + one-time expiry fallback' if webhook_active else 'API polling: 5–10–20–30–30 sec, then repeat 30 sec'}\\n"
-                + (f"Webhook URL:\\n{webhook_url}\\n" if webhook_url else "")
+                + (f"Webhook URL:\n{webhook_url}\n" if webhook_url else "")
                 + ("" if webhook_active else "\\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
             )
             rows = [
@@ -81,7 +90,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
                 [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
             ]
             await q.edit_message_text(
-                f"💳 Gram UPI\\n\\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\\n{details}",
+                f"💳 Gram UPI\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
                 reply_markup=InlineKeyboardMarkup(rows),
                 disable_web_page_preview=True,
             )
@@ -146,11 +155,15 @@ async def handle(self, update, context, q, owner, staff, a, role):
         if gateway == 'gram':
             webhook_active = bool(g.get('webhook_enabled') and g.get('webhook_secret'))
             webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/gram/seller/{int(owner)}" if PUBLIC_BASE_URL and webhook_active else ""
+            url_line = (
+                f'Webhook URL: <a href="{html.escape(webhook_url, quote=True)}">{html.escape(webhook_url)}</a>\n'
+                if webhook_url else ""
+            )
             details = (
                 f"API Key: {'Added ✅' if g.get('api_key') else 'Not added ❌'}\n"
                 f"Environment: {'TEST / SANDBOX' if str(g.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
                 f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
-                + (f"Webhook URL:\n{webhook_url}\n" if webhook_url else "")
+                + url_line
                 + ("" if webhook_active else "\n⚠️ Without webhook, more Gram API requests and slight verification delay.")
             )
             rows = [
@@ -211,7 +224,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
         context.user_data.clear()
         context.user_data['wait_pg_gram_webhook_secret'] = True
         await q.edit_message_text(
-            '🔗 Set Gram Webhook (Optional)\\n\\nSend the Webhook Secret configured in your Gram gateway dashboard.\\nThe same secret is stored securely and used to authenticate webhook requests.',
+            '🔗 Set Gram Webhook (Optional)\n\nSend the Webhook Secret configured in your Gram gateway dashboard.\nThe same secret is stored securely and used to authenticate webhook requests.',
             reply_markup=self.back('a_pg_view_gram'),
         )
         return True
@@ -229,7 +242,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
             "⚠️ Without webhook, more Gram API requests and slight verification delay."
         )
         await q.edit_message_text(
-            f"💳 Gram UPI\\n\\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\\n{details}",
+            f"💳 Gram UPI\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_gram')],
                 [InlineKeyboardButton('🔑 Set / Replace API Key', callback_data='a_pg_creds_gram')],
