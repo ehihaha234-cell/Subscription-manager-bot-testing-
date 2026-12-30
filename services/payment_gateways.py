@@ -28,6 +28,7 @@ from database.payment_gateways import (
     get_gateway_transaction,
     list_pending_payu_transactions,
     list_pending_gram_transactions,
+    list_pending_instent_transactions,
     list_active_gram_payment_screens,
     get_transaction_by_gateway_order,
     mark_transaction_failed,
@@ -514,6 +515,129 @@ async def poll_payu_pending_transactions_job(batch_size: int = 100) -> int:
             "PayU background polling checked=%s fulfilled=%s",
             len(transactions), processed,
         )
+    return processed
+
+
+INSTENT_API_BASE = "https://transaction.instentpayment.com"
+
+
+def _instent_order_id(tx: dict) -> str:
+    # Provider accepts 6-40 chars using letters, numbers, underscore and hyphen.
+    return "SUB-" + str(tx.get("transaction_id") or uuid4().hex)[:35]
+
+
+async def _instent_token(settings: dict) -> str:
+    merchant_id = str(settings.get("merchant_id") or "").strip()
+    merchant_email = str(settings.get("merchant_email") or "").strip()
+    api_secret = str(settings.get("api_secret") or "").strip()
+    if not merchant_id or not merchant_email or not api_secret:
+        raise GatewayError("Instent Merchant ID, Merchant Email or API Secret is missing")
+    status, data = await _request_with_status(
+        "POST", f"{INSTENT_API_BASE}/api/v1/jwt/token/generate",
+        json={"merchant_id": merchant_id, "merchant_email": merchant_email, "api_secret": api_secret},
+        headers={"Content-Type": "application/json"},
+    )
+    token = str(data.get("token") or "") if isinstance(data, dict) else ""
+    if status >= 400 or not token:
+        detail = data.get("message") or data.get("error") or data if isinstance(data, dict) else "Invalid response"
+        raise GatewayError(f"Instent authentication failed (HTTP {status}): {str(detail)[:250]}")
+    return token
+
+
+async def _instent_api_request(method: str, path: str, settings: dict, **kwargs) -> dict:
+    token = await _instent_token(settings)
+    headers = dict(kwargs.pop("headers", {}) or {})
+    headers.update({"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    status, data = await _request_with_status(method, f"{INSTENT_API_BASE}{path}", headers=headers, **kwargs)
+    if status >= 400 or (isinstance(data, dict) and data.get("status") == 0):
+        detail = data.get("message") or data.get("errors") or data if isinstance(data, dict) else data
+        raise GatewayError(f"Instent API error (HTTP {status}): {str(detail)[:300]}")
+    return data if isinstance(data, dict) else {}
+
+
+async def _create_instent(tx: dict, settings: dict) -> dict:
+    if str(tx.get("currency") or "INR").upper() != "INR":
+        raise GatewayError("Instent supports INR payments only")
+    meta = tx.get("metadata") or {}
+    email = str(meta.get("customer_email") or "").strip()
+    mobile = "".join(ch for ch in str(meta.get("customer_mobile") or meta.get("phone") or "") if ch.isdigit())
+    name = str(meta.get("customer_name") or "Telegram Customer").strip()[:60]
+    if not email or "@" not in email or len(mobile) != 10:
+        raise GatewayError("Instent requires the customer's email and 10-digit mobile number. Customer contact collection must be configured before this gateway can be used.")
+    amount = float(tx.get("amount") or 0)
+    if amount < 1 or amount > 100000:
+        raise GatewayError("Instent payment amount must be between ₹1 and ₹100000")
+    order_id = _instent_order_id(tx)
+    payload = {"order_id": order_id, "amount": round(amount, 2), "name": name, "email": email, "mobile": mobile}
+    data = await _instent_api_request("POST", "/api/v1/payin/create", settings, json=payload)
+    details = data.get("data") or {}
+    payment_url = str(details.get("payment_url") or "").strip()
+    intent = str(details.get("intent") or "").strip()
+    if int(data.get("status") or 0) != 1 or not payment_url.startswith("https://"):
+        raise GatewayError("Instent did not return a valid payment URL or UPI intent")
+    return {
+        "gateway_order_id": order_id, "instent_order_id": order_id,
+        "checkout_url": payment_url, "instent_intent": intent,
+        "instent_txn_id": str(details.get("txn_id") or ""),
+        "gateway_mode": "live", "gateway_response": {k: v for k, v in details.items() if k not in {"token", "api_secret"}},
+        "status": "pending", "next_gateway_recovery_at": datetime.now(timezone.utc) + timedelta(seconds=20),
+    }
+
+
+async def verify_and_fulfill_instent_status(transaction_id: str) -> tuple[bool, str]:
+    tx = await get_gateway_transaction(transaction_id)
+    if not tx or tx.get("gateway") != "instent":
+        raise GatewayError("Instent transaction not found")
+    if tx.get("status") == "fulfilled":
+        return True, "already processed"
+    if tx.get("status") in {"failed", "expired", "cancelled"}:
+        return False, str(tx.get("status"))
+    cfg = await _get_transaction_gateway_config(tx, decrypt=True)
+    settings = (cfg.get("gateways") or {}).get("instent") or {}
+    order_id = str(tx.get("instent_order_id") or tx.get("gateway_order_id") or "")
+    if not order_id:
+        raise GatewayError("Instent order ID is missing")
+    data = await _instent_api_request("POST", "/api/v1/status", settings, json={"order_id": order_id, "service_id": 1})
+    details = data.get("data") or {}
+    state = str(details.get("txn_status") or "").upper()
+    if str(details.get("order_id") or "") != order_id:
+        raise GatewayError("Instent status order ID mismatch")
+    if not _amount_matches(details.get("amount"), tx.get("amount")):
+        raise GatewayError("Instent verified amount mismatch")
+    if state != "SUCCESS":
+        if state == "FAILED":
+            await mark_transaction_failed(transaction_id, "Instent reported FAILED", data)
+            return False, "failed"
+        await update_gateway_transaction(transaction_id, status="pending", gateway_status=state or "PENDING", next_gateway_recovery_at=datetime.now(timezone.utc) + timedelta(seconds=30))
+        return False, "pending"
+    payment_id = str(details.get("txn_id") or details.get("utr") or "")
+    if not payment_id:
+        raise GatewayError("Instent successful transaction reference is missing")
+    fresh = await reserve_webhook_event("instent", f"{order_id}:{payment_id}:SUCCESS", data)
+    if not fresh and tx.get("status") == "fulfilled":
+        return True, "already processed"
+    await claim_transaction_success(transaction_id, payment_id, data)
+    work = await claim_transaction_fulfillment(transaction_id)
+    if not work:
+        current = await get_gateway_transaction(transaction_id)
+        return bool(current and current.get("status") == "fulfilled"), "already processing"
+    try:
+        await fulfill_transaction(work)
+    except Exception as exc:
+        await mark_transaction_fulfillment_retry(transaction_id, str(exc))
+        raise
+    return True, "processed"
+
+
+async def poll_instent_pending_transactions_job(batch_size: int = 100) -> int:
+    items = await list_pending_instent_transactions(batch_size)
+    processed = 0
+    for tx in items:
+        try:
+            ok, _ = await verify_and_fulfill_instent_status(str(tx.get("transaction_id") or ""))
+            processed += int(bool(ok))
+        except Exception:
+            logger.warning("Instent status polling failed transaction_id=%s", tx.get("transaction_id"), exc_info=True)
     return processed
 
 
@@ -1077,6 +1201,9 @@ async def test_gateway_connection(scope: str, owner_id: int, gateway: str) -> di
             raise GatewayError("PayU Merchant ID is missing")
         await _payu_access_token(settings, mode)
         return {"ok": True, "gateway": gateway, "mode": mode, "credentials_verified": True}
+    if gateway == "instent":
+        await _instent_token(settings)
+        return {"ok": True, "gateway": gateway, "mode": "live", "credentials_verified": True}
     if gateway == "gram":
         if not str(settings.get("api_key") or "").strip():
             raise GatewayError("Gram API Key is missing")
@@ -1118,6 +1245,8 @@ async def create_checkout(transaction: dict) -> dict:
         result = await _create_cashfree(transaction, settings)
     elif gateway == "payu":
         result = await _create_payu(transaction, settings)
+    elif gateway == "instent":
+        result = await _create_instent(transaction, settings)
     elif gateway == "gram":
         result = await _create_gram(transaction, settings)
         result["gram_webhook_mode"] = bool(settings.get("webhook_enabled") and settings.get("webhook_secret"))
