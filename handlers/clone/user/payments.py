@@ -84,6 +84,46 @@ async def _claim_precreated_razorpay_qr(tx: dict, plan: dict, owner: int, curren
     return checkout
 
 
+async def start_instent_customer_checkout(self, update, context, owner, plan, email, mobile):
+    user = update.effective_user
+    seller_account_id = self.seller_account(context)
+    settings = await get_seller_settings(owner)
+    currency = normalize_currency(settings.get('currency')) or 'INR'
+    if currency != 'INR':
+        await update.effective_message.reply_text('Instent supports INR payments only.')
+        return
+    tx = await create_gateway_transaction(
+        scope='seller', owner_id=owner, payer_user_id=user.id, gateway='instent',
+        amount=float(plan.get('price') or 0), currency=currency,
+        purpose='child_subscription', reference_id=str(plan.get('plan_id') or ''),
+        metadata={
+            'plan_id': str(plan.get('plan_id') or ''), 'plan_name': str(plan.get('name') or 'Plan'),
+            'customer_name': str(getattr(user, 'full_name', '') or 'Telegram Customer')[:60],
+            'customer_email': email, 'customer_mobile': mobile,
+            'description': f"{plan.get('name') or 'Plan'} subscription",
+            'bot_id': int(context.application.bot_data.get('seller_bot_id') or 0),
+            'data_owner_id': int(owner), 'seller_account_id': int(seller_account_id),
+            'group_id': str(plan.get('group_id') or ''),
+            'target_chat_ids': [int(x) for x in (plan.get('target_chat_ids') or [])],
+        },
+    )
+    try:
+        checkout = await create_checkout(tx)
+        await update_gateway_transaction(tx['transaction_id'], payer_email=email, payer_mobile=mobile)
+        await update.effective_message.reply_text(
+            f"💳 Instent Secure Payment\n\nPlan: {plan.get('name')}\nAmount: ₹{float(plan.get('price') or 0):g}\nOrder ID: {checkout.get('instent_order_id')}\n\nComplete payment using the secure payment page. Subscription access will be activated automatically after server verification.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton('💳 Pay Now', url=checkout.get('checkout_url'))],
+                [InlineKeyboardButton('⬅ Back', callback_data='c_payment_back')],
+            ]),
+            disable_web_page_preview=True,
+        )
+    except Exception as exc:
+        await update_gateway_transaction(tx['transaction_id'], status='failed', failure_reason=str(exc)[:500])
+        logger.exception('Instent checkout creation failed transaction_id=%s', tx.get('transaction_id'))
+        await update.effective_message.reply_text('⚠️ Instent payment page is currently unavailable. Please choose another payment method or try again later.')
+
+
 async def handle(self, update, context, q, owner, action):
     back_keyboard = self.back(feature_back_callback(context))
     if action.startswith('c_select_'):
@@ -182,6 +222,7 @@ async def handle(self, update, context, q, owner, action):
                 metadata={
                     'plan_id': plan['plan_id'],
                     'plan_name': plan['name'],
+                    'customer_name': str(getattr(q.from_user, 'full_name', '') or 'Telegram Customer')[:60],
                     'description': f"{plan['name']} subscription",
                     'bot_id': int(context.application.bot_data.get('seller_bot_id') or 0),
                     'data_owner_id': int(owner),
@@ -491,6 +532,12 @@ async def handle(self, update, context, q, owner, action):
         if currency != 'INR':
             await self.safe_query_message(q, f'⚠️ {gateway.title()} automatic checkout is currently configured for INR only. Current bot currency is {currency}. Use Manual Payment or change the currency to INR.', back_keyboard)
             return True
+        if gateway == 'instent':
+            context.user_data['instent_customer_checkout'] = {'plan_id': str(plan_id), 'owner_id': int(owner)}
+            await q.message.reply_text(
+                '📧 Instent Payment Details\n\nPlease send your email and 10-digit mobile number in this format:\n\nEMAIL | MOBILE\n\nExample: name@example.com | 9876543210\n\nThese details are required by the payment provider and are used only to create this payment.'
+            )
+            return True
         if gateway == 'razorpay':
             bot_id = int(context.application.bot_data.get('seller_bot_id') or 0)
             try:
@@ -504,6 +551,7 @@ async def handle(self, update, context, q, owner, action):
             amount=float(plan['price']), currency=currency, purpose='child_subscription',
             reference_id=plan_id, metadata={
                 'plan_id': plan_id, 'plan_name': plan['name'],
+                'customer_name': str(getattr(q.from_user, 'full_name', '') or 'Telegram Customer')[:60],
                 'description': f"{plan['name']} subscription",
                 'bot_id': int(context.application.bot_data.get('seller_bot_id') or 0),
                 'data_owner_id': int(owner),
