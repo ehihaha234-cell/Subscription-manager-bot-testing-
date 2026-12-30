@@ -78,3 +78,25 @@ Keep each merchant's Test credentials in Test Mode and Live credentials in Live 
 5. Confirm transaction status changes to `fulfilled` in Gateway History.
 6. Confirm plan/subscription activates only after a verified webhook.
 7. Switch to Live Mode only after merchant KYC and production credentials are approved.
+
+
+## Gram UPI Gateway
+
+- Open Owner or Seller → Payment Gateways → Gram UPI.
+- Add the Gram API Key. Test keys beginning with `test_` use the Gram sandbox; other keys are treated as live.
+- Enable Gram UPI after saving the key. Owner and Seller settings are stored separately.
+- Gram creates a dynamic QR for each subscription order. The bot checks the order status server-side every 5 seconds and activates the subscription only after Gram returns `PAID` with the matching amount.
+- Buyers do not need to enter a UTR or upload a screenshot. QR orders expire according to the validity returned by Gram.
+- The setup screen does not create a live payment just to test credentials; the first QR request validates the API key.
+- Keep the API key private. It is stored encrypted in the bot database and must never be pasted into support chats or logs.
+
+
+## Instent Payin Gateway
+
+Instent uses the merchant credentials `merchant_id`, `merchant_email`, and `api_secret`. Configure them in the Automatic Payment Gateways menu as one pipe-separated message:
+
+`MERCHANT_ID | MERCHANT_EMAIL | API_SECRET`
+
+The API Secret is encrypted in the gateway configuration. The bot generates a short-lived JWT for each API request, creates payins through `/api/v1/payin/create`, and confirms final payment status through `/api/v1/status` (`service_id: 1`). Configure the displayed Payin Callback URL in the Instent dashboard. Callback notifications are not trusted as proof of payment; the bot rechecks the order, amount, and SUCCESS state against the status API before subscription fulfillment. Pending payins are also reconciled by the background status worker.
+
+Instent requires the payer's email and 10-digit mobile number on every payin. The bot collects these from the payer immediately before creating the payment page, then uses them only for that payment transaction. The API credential test only verifies JWT authentication and does not create a payment.

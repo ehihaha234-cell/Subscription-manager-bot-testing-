@@ -281,6 +281,33 @@ def gram_webhook(scope, owner_id):
         return "temporary error", 500
 
 
+@app.route("/webhooks/instent/<scope>/<int:owner_id>", methods=["POST"])
+def instent_webhook(scope, owner_id):
+    """Accept final Instent payin notifications, then independently verify status."""
+    if scope not in {"owner", "seller"}:
+        return "invalid scope", 404
+    try:
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return "invalid payload", 400
+        order_id = str(payload.get("order_id") or "").strip()
+        if not order_id:
+            return "missing order_id", 400
+        from database.payment_gateways import get_transaction_by_gateway_order
+        tx = _run(get_transaction_by_gateway_order("instent", order_id))
+        if not tx or tx.get("scope") != scope or int(tx.get("owner_id") or 0) != int(owner_id):
+            return "unknown order", 404
+        # Callback fields are not trusted for fulfillment. The API status endpoint
+        # must confirm order ID, exact amount and SUCCESS before subscription delivery.
+        from services.payment_gateways import verify_and_fulfill_instent_status
+        _run(verify_and_fulfill_instent_status(str(tx["transaction_id"])), timeout=60)
+        return "ok", 200
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).exception("Instent webhook processing failed (%s)", type(exc).__name__)
+        return "temporary error", 500
+
+
 @app.route("/payment/payu/check/<transaction_id>", methods=["GET"])
 def payu_payment_check(transaction_id):
     try:
