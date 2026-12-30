@@ -12,9 +12,10 @@ async def handle(self, update, context, q, owner, staff, a, role):
         cf = gateways.get('cashfree') or {}
         pu = gateways.get('payu') or {}
         gram = gateways.get('gram') or {}
-        lines = ['🌐 Automatic Payment Gateways', '', f"{('✅' if rz.get('enabled') else '❌')} Razorpay: {('Enabled' if rz.get('enabled') else 'Disabled')} | Credentials: {('Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added')}", f"{('✅' if cf.get('enabled') else '❌')} Cashfree: {('Enabled' if cf.get('enabled') else 'Disabled')} | Credentials: {('Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added')}", f"{('✅' if pu.get('enabled') else '❌')} PayU: {('Enabled' if pu.get('enabled') else 'Disabled')} | Credentials: {('Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added')}", f"{('✅' if gram.get('enabled') else '❌')} Gram UPI: {('Enabled' if gram.get('enabled') else 'Disabled')} | API Key: {('Added' if gram.get('api_key') else 'Not added')}"]
+        instent = gateways.get('instent') or {}
+        lines = ['🌐 Automatic Payment Gateways', '', f"{('✅' if rz.get('enabled') else '❌')} Razorpay: {('Enabled' if rz.get('enabled') else 'Disabled')} | Credentials: {('Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added')}", f"{('✅' if cf.get('enabled') else '❌')} Cashfree: {('Enabled' if cf.get('enabled') else 'Disabled')} | Credentials: {('Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added')}", f"{('✅' if pu.get('enabled') else '❌')} PayU: {('Enabled' if pu.get('enabled') else 'Disabled')} | Credentials: {('Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added')}", f"{('✅' if gram.get('enabled') else '❌')} Gram UPI: {('Enabled' if gram.get('enabled') else 'Disabled')} | API Key: {('Added' if gram.get('api_key') else 'Not added')}", f"{('✅' if instent.get('enabled') else '❌')} Instent: {('Enabled' if instent.get('enabled') else 'Disabled')} | Credentials: {('Added' if instent.get('merchant_id') and instent.get('merchant_email') and instent.get('api_secret') else 'Not added')}"]
         rows = []
-        for gateway in ('razorpay', 'cashfree', 'payu', 'gram'):
+        for gateway in ('razorpay', 'cashfree', 'payu', 'gram', 'instent'):
             g = gateways.get(gateway, {})
             rows.append([InlineKeyboardButton(f"{('✅' if g.get('enabled') else '❌')} {gateway.title()}", callback_data=f'a_pg_view_{gateway}')])
         rows += [[InlineKeyboardButton('📜 Gateway History', callback_data='a_pg_history')], [InlineKeyboardButton('⬅ Back', callback_data='a_payment')]]
@@ -59,6 +60,27 @@ async def handle(self, update, context, q, owner, staff, a, role):
                 disable_web_page_preview=True,
             )
             return True
+        if gateway == 'instent':
+            webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/instent/seller/{int(owner)}" if PUBLIC_BASE_URL else "PUBLIC_BASE_URL is not configured"
+            details = (
+                f"Merchant ID: {'Added' if g.get('merchant_id') else 'Not added'}\n"
+                f"Merchant Email: {'Added' if g.get('merchant_email') else 'Not added'}\n"
+                f"API Secret: {'Added' if g.get('api_secret') else 'Not added'}\n"
+                f"Environment: LIVE\n"
+                f"Payin Callback URL: {webhook_url}\n"
+                "Verification: Callback + server-side status API polling"
+            )
+            await q.edit_message_text(
+                f"💳 Instent\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_instent')],
+                    [InlineKeyboardButton('🔑 Set / Replace Credentials', callback_data='a_pg_creds_instent')],
+                    [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_instent')],
+                    [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')],
+                ]),
+                disable_web_page_preview=True,
+            )
+            return True
         if gateway == 'payu':
             details = f"Client ID: {('Added' if g.get('client_id') else 'Not added')}\nClient Secret: {('Added' if g.get('client_secret') else 'Not added')}\nMerchant ID: {('Added' if g.get('merchant_id') else 'Not added')}\nMode: {('TEST / SANDBOX' if str(g.get('mode') or 'live').lower() == 'test' else 'LIVE')}"
             next_mode = 'live' if str(g.get('mode') or 'live').lower() == 'test' else 'test'
@@ -96,6 +118,11 @@ async def handle(self, update, context, q, owner, staff, a, role):
                 parse_mode="HTML" if webhook_active and webhook_url else None,
                 disable_web_page_preview=True,
             )
+            return True
+        if gateway == 'instent':
+            webhook_url = f"{PUBLIC_BASE_URL.rstrip('/')}/webhooks/instent/seller/{int(owner)}" if PUBLIC_BASE_URL else "PUBLIC_BASE_URL is not configured"
+            details = f"Merchant ID: {'Added' if g.get('merchant_id') else 'Not added'}\nMerchant Email: {'Added' if g.get('merchant_email') else 'Not added'}\nAPI Secret: {'Added' if g.get('api_secret') else 'Not added'}\nEnvironment: LIVE\nPayin Callback URL: {webhook_url}\nVerification: Callback + status API polling"
+            await q.edit_message_text(f"💳 Instent\n\nStatus: {('Enabled ✅' if g.get('enabled') else 'Disabled ❌')}\n{details}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('⛔ Disable' if g.get('enabled') else '✅ Enable', callback_data='a_pg_toggle_instent')], [InlineKeyboardButton('🔑 Set / Replace Credentials', callback_data='a_pg_creds_instent')], [InlineKeyboardButton('✅ Test Connection', callback_data='a_pg_testconn_instent')], [InlineKeyboardButton('⬅ Back', callback_data='a_pg_home')]]), disable_web_page_preview=True)
             return True
         details = f"Client ID: {('Added' if g.get('client_id') else 'Not added')}\nClient Secret: {('Added' if g.get('client_secret') else 'Not added')}\nMode: {('TEST / SANDBOX' if str(g.get('mode') or 'live').lower() == 'test' else 'LIVE')}"
         next_mode = 'live' if str(g.get('mode') or 'live').lower() == 'test' else 'test'
@@ -266,7 +293,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
         gateway = a.replace('a_pg_creds_', '')
         context.user_data.clear()
         context.user_data['wait_pg_credentials'] = gateway
-        help_text = {'razorpay': 'KEY_ID | KEY_SECRET', 'cashfree': 'CLIENT_ID | CLIENT_SECRET', 'payu': 'CLIENT_ID | CLIENT_SECRET | MERCHANT_ID', 'gram': 'Gram UPI API Key'}[gateway]
+        help_text = {'razorpay': 'KEY_ID | KEY_SECRET', 'cashfree': 'CLIENT_ID | CLIENT_SECRET', 'payu': 'CLIENT_ID | CLIENT_SECRET | MERCHANT_ID', 'gram': 'Gram UPI API Key', 'instent': 'MERCHANT_ID | MERCHANT_EMAIL | API_SECRET'}[gateway]
         await q.edit_message_text(f'Send credentials in one message:\n{help_text}', reply_markup=self.back(f'a_pg_view_{gateway}'))
         return True
     if a == 'a_pg_history':

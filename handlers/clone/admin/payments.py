@@ -80,9 +80,10 @@ async def handle(self, update, context, q, owner, staff, a, role):
         cf = gateways.get('cashfree') or {}
         pu = gateways.get('payu') or {}
         gram = gateways.get('gram') or {}
+        instent = gateways.get('instent') or {}
         manual_enabled = bool(gateway_cfg.get('manual_enabled', True))
         stars_enabled = bool(gateway_cfg.get('stars_enabled', False))
-        await q.edit_message_text(f"💳 Payment Settings\n\n{('✅' if rz.get('enabled') else '❌')} Razorpay: {('Enabled' if rz.get('enabled') else 'Disabled')} | Credentials: {('Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added')}\n{('✅' if cf.get('enabled') else '❌')} Cashfree: {('Enabled' if cf.get('enabled') else 'Disabled')} | Credentials: {('Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added')}\n{('✅' if pu.get('enabled') else '❌')} PayU: {'Enabled' if pu.get('enabled') else 'Disabled'} | Credentials: {'Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added'}\n{('✅' if gram.get('enabled') else '❌')} Gram UPI: {'Enabled' if gram.get('enabled') else 'Disabled'} | Credentials: {'Added' if gram.get('api_key') else 'Not added'}\n{('✅' if manual_enabled else '❌')} Manual Payment: {('Enabled' if manual_enabled else 'Disabled')}\n{('✅' if stars_enabled else '❌')} Telegram Stars: {('Enabled' if stars_enabled else 'Disabled')}\n\nUPI ID: {settings.get('upi_id') or 'Not added'}\nUPI Name: {settings.get('upi_name') or 'Not added'}\nQR Code: {('Added ✅' if qr_file_id else 'Not added ❌')}", reply_markup=self.payment_menu())
+        await q.edit_message_text(f"💳 Payment Settings\n\n{('✅' if rz.get('enabled') else '❌')} Razorpay: {('Enabled' if rz.get('enabled') else 'Disabled')} | Credentials: {('Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added')}\n{('✅' if cf.get('enabled') else '❌')} Cashfree: {('Enabled' if cf.get('enabled') else 'Disabled')} | Credentials: {('Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added')}\n{('✅' if pu.get('enabled') else '❌')} PayU: {'Enabled' if pu.get('enabled') else 'Disabled'} | Credentials: {'Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added'}\n{('✅' if gram.get('enabled') else '❌')} Gram UPI: {'Enabled' if gram.get('enabled') else 'Disabled'} | Credentials: {'Added' if gram.get('api_key') else 'Not added'}\n{('✅' if instent.get('enabled') else '❌')} Instent: {'Enabled' if instent.get('enabled') else 'Disabled'} | Credentials: {'Added' if instent.get('merchant_id') and instent.get('merchant_email') and instent.get('api_secret') else 'Not added'}\n{('✅' if manual_enabled else '❌')} Manual Payment: {('Enabled' if manual_enabled else 'Disabled')}\n{('✅' if stars_enabled else '❌')} Telegram Stars: {('Enabled' if stars_enabled else 'Disabled')}\n\nUPI ID: {settings.get('upi_id') or 'Not added'}\nUPI Name: {settings.get('upi_name') or 'Not added'}\nQR Code: {('Added ✅' if qr_file_id else 'Not added ❌')}", reply_markup=self.payment_menu())
         return True
     if a == 'a_stars_toggle':
         gateway_cfg = await get_gateway_config('seller', owner, decrypt=True)
@@ -98,6 +99,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
         cf = gateways.get('cashfree') or {}
         pu = gateways.get('payu') or {}
         gram = gateways.get('gram') or {}
+        instent = gateways.get('instent') or {}
         manual_enabled = bool(gateway_cfg.get('manual_enabled', True))
         stars_enabled = bool(gateway_cfg.get('stars_enabled', False))
         await q.edit_message_text(
@@ -106,6 +108,7 @@ async def handle(self, update, context, q, owner, staff, a, role):
             f"{('✅' if cf.get('enabled') else '❌')} Cashfree: {('Enabled' if cf.get('enabled') else 'Disabled')} | Credentials: {('Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added')}\n"
             f"{('✅' if pu.get('enabled') else '❌')} PayU: {('Enabled' if pu.get('enabled') else 'Disabled')} | Credentials: {('Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added')}\n"
             f"{('✅' if gram.get('enabled') else '❌')} Gram UPI: {('Enabled' if gram.get('enabled') else 'Disabled')} | Credentials: {('Added' if gram.get('api_key') else 'Not added')}\n"
+            f"{('✅' if instent.get('enabled') else '❌')} Instent: {('Enabled' if instent.get('enabled') else 'Disabled')} | Credentials: {('Added' if instent.get('merchant_id') and instent.get('merchant_email') and instent.get('api_secret') else 'Not added')}\n"
             f"{('✅' if manual_enabled else '❌')} Manual Payment: {('Enabled' if manual_enabled else 'Disabled')}\n"
             f"{('✅' if stars_enabled else '❌')} Telegram Stars: {('Enabled' if stars_enabled else 'Disabled')}\n\n"
             f"UPI ID: {settings.get('upi_id') or 'Not added'}\n"
