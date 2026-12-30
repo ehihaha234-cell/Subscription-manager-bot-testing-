@@ -299,6 +299,24 @@ class CloneLiveSupportMixin:
 
     async def text_handler(self,update:Update,context:ContextTypes.DEFAULT_TYPE):
         owner=self.owner(context); text=update.effective_message.text.strip()
+        instent_state = context.user_data.get("instent_customer_checkout")
+        if instent_state and int(instent_state.get("owner_id") or 0) == int(owner):
+            values = [part.strip() for part in text.split("|", 1)]
+            if len(values) != 2 or "@" not in values[0]:
+                await update.effective_message.reply_text("❌ Invalid format. Send: EMAIL | 10-digit MOBILE")
+                return
+            mobile = "".join(ch for ch in values[1] if ch.isdigit())
+            if len(mobile) != 10:
+                await update.effective_message.reply_text("❌ Mobile number must contain exactly 10 digits. Please send EMAIL | MOBILE again.")
+                return
+            from handlers.clone.user.payments import start_instent_customer_checkout
+            plan = await get_plan(owner, str(instent_state.get("plan_id") or ""))
+            context.user_data.pop("instent_customer_checkout", None)
+            if not plan:
+                await update.effective_message.reply_text("⚠️ This plan is no longer available. Please select it again.")
+                return
+            await start_instent_customer_checkout(self, update, context, owner, plan, values[0], mobile)
+            return
         staff = await self.staff_record(update, context)
         if staff:
             if context.user_data.get("wait_qr"):
@@ -362,6 +380,8 @@ class CloneLiveSupportMixin:
                         payload={"client_id":values[0],"client_secret":values[1],"merchant_id":values[2]}
                     elif gateway=="gram" and len(values)==1:
                         payload={"api_key":values[0]}
+                    elif gateway=="instent" and len(values)==3:
+                        payload={"merchant_id":values[0],"merchant_email":values[1],"api_secret":values[2]}
                     elif gateway=="phonepe" and len(values)==5:
                         payload={"client_id":values[0],"client_version":values[1],"client_secret":values[2],"webhook_username":values[3],"webhook_password":values[4]}
                     elif gateway=="paytm" and len(values)==3:
