@@ -1479,6 +1479,14 @@ async def seller_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = ""
         if enabled_gateways:
             gateway = enabled_gateways[0]
+            if gateway == "instent":
+                context.user_data["instent_seller_plan_checkout"] = {
+                    "plan_id": str(plan_id), "request_type": str(request_type),
+                }
+                await q.message.reply_text(
+                    "📧 Instent Payment Details\n\nPlease send your email and 10-digit mobile number in this format:\n\nEMAIL | MOBILE\n\nExample: name@example.com | 9876543210\n\nThese details are required by the payment provider to create your payment."
+                )
+                return
             tx = await create_gateway_transaction(
                 scope="owner", owner_id=0, payer_user_id=owner_id,
                 gateway=gateway, amount=float(plan.get("price", 0)), currency="INR",

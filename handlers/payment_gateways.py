@@ -100,19 +100,21 @@ def _payment_header(scope: str, cfg: dict) -> str:
     cf = gateways.get("cashfree") or {}
     pu = gateways.get("payu") or {}
     gram = gateways.get("gram") or {}
+    instent = gateways.get("instent") or {}
     return (
         "🌐 Automatic Payment Gateways\n\n"
         f"{_status_icon(bool(rz.get('enabled')))} Razorpay: {'Enabled' if rz.get('enabled') else 'Disabled'} | Credentials: {'Added' if rz.get('key_id') and rz.get('key_secret') else 'Not added'}\n"
         f"{_status_icon(bool(cf.get('enabled')))} Cashfree: {'Enabled' if cf.get('enabled') else 'Disabled'} | Credentials: {'Added' if cf.get('client_id') and cf.get('client_secret') else 'Not added'}\n"
         f"{_status_icon(bool(pu.get('enabled')))} PayU: {'Enabled' if pu.get('enabled') else 'Disabled'} | Credentials: {'Added' if pu.get('client_id') and pu.get('client_secret') and pu.get('merchant_id') else 'Not added'}\n"
-        f"{_status_icon(bool(gram.get('enabled')))} Gram UPI: {'Enabled' if gram.get('enabled') else 'Disabled'} | API Key: {'Added' if gram.get('api_key') else 'Not added'}"
+        f"{_status_icon(bool(gram.get('enabled')))} Gram UPI: {'Enabled' if gram.get('enabled') else 'Disabled'} | API Key: {'Added' if gram.get('api_key') else 'Not added'}\n"
+        f"{_status_icon(bool(instent.get('enabled')))} Instent: {'Enabled' if instent.get('enabled') else 'Disabled'} | Credentials: {'Added' if instent.get('merchant_id') and instent.get('merchant_email') and instent.get('api_secret') else 'Not added'}"
     )
 
 
 def _home_keyboard(scope: str, cfg: dict):
     gateways = cfg.get("gateways") or {}
     rows = []
-    for name, title in (("razorpay", "Razorpay"), ("cashfree", "Cashfree"), ("payu", "PayU"), ("gram", "Gram UPI")):
+    for name, title in (("razorpay", "Razorpay"), ("cashfree", "Cashfree"), ("payu", "PayU"), ("gram", "Gram UPI"), ("instent", "Instent")):
         enabled = bool((gateways.get(name) or {}).get("enabled"))
         rows.append([InlineKeyboardButton(
             f"{'✅' if enabled else '❌'} {title}",
@@ -180,7 +182,7 @@ def _gateway_keyboard(scope: str, gateway: str, enabled: bool, mode: str = "live
     return _kb(rows)
 
 
-def _gateway_header(scope: str, gateway: str, gcfg: dict) -> str:
+def _gateway_header(scope: str, gateway: str, gcfg: dict, owner_id: int = 0) -> str:
     if gateway == "razorpay":
         credential_lines = (
             f"Key ID: {_masked(gcfg.get('key_id'))}\n"
@@ -195,6 +197,14 @@ def _gateway_header(scope: str, gateway: str, gcfg: dict) -> str:
             f"Environment: {'TEST / SANDBOX' if str(gcfg.get('api_key') or '').startswith('test_') else 'LIVE'}\n"
             f"Webhook: {'Configured ✅' if webhook_active else 'Optional / Not configured'}\n"
             + ("" if webhook_active else "⚠️ Without webhook, more Gram API requests and slight verification delay.")
+        )
+    elif gateway == "instent":
+        credential_lines = (
+            f"Merchant ID: {_masked(gcfg.get('merchant_id'))}\n"
+            f"Merchant Email: {_masked(gcfg.get('merchant_email'))}\n"
+            f"API Secret: {'Added' if gcfg.get('api_secret') else 'Not added'}\n"
+            + (f"Payin Callback URL: {PUBLIC_BASE_URL.rstrip('/')}/webhooks/instent/{scope}/{int(owner_id)}\n" if PUBLIC_BASE_URL else "Callback URL: not available\n")
+            + "API: LIVE"
         )
     elif gateway == "payu":
         credential_lines = (
@@ -218,6 +228,7 @@ def _gateway_header(scope: str, gateway: str, gcfg: dict) -> str:
 
 def _credential_help(gateway: str) -> str:
     return {
+        "instent": "Send in one message:\nMERCHANT_ID | MERCHANT_EMAIL | API_SECRET\n\nAPI Secret is stored encrypted on the server.",
         "razorpay": "Send in one message:\nKEY_ID | KEY_SECRET",
         "cashfree": "Send in one message:\nAPP_ID | SECRET_KEY",
         "payu": "Send in one message:\nCLIENT_ID | CLIENT_SECRET | MERCHANT_ID\n\nUse credentials from the same PayU environment (Test or Live). The Client Secret is stored encrypted.",
@@ -286,7 +297,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not suffix:
         await q.edit_message_text(
-            _gateway_header(scope, gateway, gcfg),
+            _gateway_header(scope, gateway, gcfg, owner_id),
             reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret"))),
         )
         return
@@ -299,7 +310,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         cfg = await save_gateway_config(scope, owner_id, gateway, {"enabled": enable})
         gcfg = (cfg.get("gateways") or {}).get(gateway) or {}
-        await q.edit_message_text(_gateway_header(scope, gateway, gcfg), reply_markup=_gateway_keyboard(scope, gateway, enable, str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret"))))
+        await q.edit_message_text(_gateway_header(scope, gateway, gcfg, owner_id), reply_markup=_gateway_keyboard(scope, gateway, enable, str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret"))))
         return
 
     if suffix.startswith("mode_") and gateway in {"cashfree", "payu"}:
@@ -309,7 +320,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         cfg = await save_gateway_config(scope, owner_id, gateway, {"mode": requested_mode})
         gcfg = (cfg.get("gateways") or {}).get(gateway) or {}
-        await q.edit_message_text(_gateway_header(scope, gateway, gcfg), reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret"))))
+        await q.edit_message_text(_gateway_header(scope, gateway, gcfg, owner_id), reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret"))))
         return
 
     if gateway == "razorpay" and suffix == "webhook":
@@ -388,7 +399,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         })
         gcfg = (cfg.get("gateways") or {}).get("gram") or {}
         await q.edit_message_text(
-            _gateway_header(scope, "gram", gcfg),
+            _gateway_header(scope, "gram", gcfg, owner_id),
             reply_markup=_gateway_keyboard(scope, "gram", bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret"))),
         )
         return
@@ -398,7 +409,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             result = await test_gateway_connection(scope, owner_id, gateway)
             await q.edit_message_text(
                 f"✅ {gateway.title()} connection successful.\n\n"
-                f"Mode: {'TEST / SANDBOX' if result.get('mode') == 'test' else 'LIVE'}\n" + ("PayU OAuth credentials and Payment Links API access verified." if gateway == "payu" else ("API key format saved. Gram verifies it when the first QR is created; no live test payment was created." if gateway == "gram" else "Account/API access verified.")),
+                f"Mode: {'TEST / SANDBOX' if result.get('mode') == 'test' else 'LIVE'}\n" + ("PayU OAuth credentials and Payment Links API access verified." if gateway == "payu" else ("API key format saved. Gram verifies it when the first QR is created; no live test payment was created." if gateway == "gram" else ("Instent JWT authentication verified. No payment was created." if gateway == "instent" else "Account/API access verified."))),
                 reply_markup=_gateway_keyboard(scope, gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret"))),
             )
         except GatewayError as exc:
@@ -415,6 +426,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "cashfree": {"client_id", "client_secret"},
             "payu": {"client_id", "client_secret", "merchant_id"},
             "gram": {"api_key", "webhook_secret"},
+            "instent": {"merchant_id", "merchant_email", "api_secret"},
         }
         if field not in allowed.get(gateway, set()):
             return
@@ -429,6 +441,7 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "client_secret": "PayU Client Secret",
             "api_key": "Gram UPI API Key",
             "webhook_secret": "Gram UPI Webhook Secret",
+            "api_secret": "Instent API Secret",
         }
         context.user_data["pgcfg_wait"] = {"scope": scope, "owner_id": owner_id, "gateway": gateway, "field": field}
         await q.edit_message_text(
@@ -444,6 +457,44 @@ async def gateway_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def gateway_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    instent_state = context.user_data.get("instent_seller_plan_checkout")
+    if instent_state:
+        raw_details = (update.effective_message.text or "").strip()
+        values = [part.strip() for part in raw_details.split("|", 1)]
+        mobile = "".join(ch for ch in values[1] if ch.isdigit()) if len(values) == 2 else ""
+        if len(values) != 2 or "@" not in values[0] or len(mobile) != 10:
+            await update.effective_message.reply_text("❌ Invalid format. Send: EMAIL | 10-digit MOBILE")
+            return
+        plan = await get_paid_plan(str(instent_state.get("plan_id") or ""))
+        context.user_data.pop("instent_seller_plan_checkout", None)
+        if not plan:
+            await update.effective_message.reply_text("⚠️ This plan is no longer available. Please select it again.")
+            return
+        tx = await create_gateway_transaction(
+            scope="owner", owner_id=0, payer_user_id=update.effective_user.id,
+            gateway="instent", amount=float(plan.get("price", 0)), currency="INR",
+            purpose="seller_plan", reference_id=str(instent_state.get("plan_id") or ""),
+            metadata={
+                "plan_id": str(instent_state.get("plan_id") or ""),
+                "request_type": str(instent_state.get("request_type") or ""),
+                "description": f"Seller {plan.get('name')} plan",
+                "customer_name": str(getattr(update.effective_user, "full_name", "") or "Telegram Customer")[:60],
+                "customer_email": values[0], "customer_mobile": mobile,
+            },
+        )
+        try:
+            checkout = await create_checkout(tx)
+            await update_gateway_transaction(tx["transaction_id"], payer_email=values[0], payer_mobile=mobile)
+            await update.effective_message.reply_text(
+                f"💳 Instent Secure Payment\n\nPlan: {plan.get('name')}\nAmount: ₹{float(plan.get('price', 0)):g}\nOrder ID: {checkout.get('instent_order_id')}\n\nComplete payment using the secure payment page. Your seller plan will activate automatically after server verification.",
+                reply_markup=_kb([[InlineKeyboardButton("💳 Pay Now", url=checkout.get("checkout_url"))], [InlineKeyboardButton("⬅ Back", callback_data="seller_upgrade_plan")]]),
+                disable_web_page_preview=True,
+            )
+        except Exception as exc:
+            await update_gateway_transaction(tx["transaction_id"], status="failed", failure_reason=str(exc)[:500])
+            logger.exception("Instent seller-plan checkout failed transaction_id=%s", tx.get("transaction_id"))
+            await update.effective_message.reply_text("⚠️ Instent payment page is currently unavailable. Please choose another payment method or try again later.")
+        return
     state = context.user_data.get("pgcfg_wait")
     if not state:
         return
@@ -465,6 +516,8 @@ async def gateway_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload = {"client_id": values[0], "client_secret": values[1], "merchant_id": values[2]}
         elif gateway == "gram" and len(values) == 1:
             payload = {"api_key": values[0]}
+        elif gateway == "instent" and len(values) == 3:
+            payload = {"merchant_id": values[0], "merchant_email": values[1], "api_secret": values[2]}
         else:
             raise ValueError("Invalid format")
         if gateway == "gram" and state.get("field") == "webhook_secret":
@@ -483,7 +536,7 @@ async def gateway_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 [InlineKeyboardButton("⬅ Back", callback_data=f"pgcfg_{state['scope']}_gram")],
             ])
         else:
-            text = _gateway_header(state["scope"], gateway, gcfg)
+            text = _gateway_header(state["scope"], gateway, gcfg, int(state["owner_id"]))
             markup = _gateway_keyboard(state["scope"], gateway, bool(gcfg.get("enabled")), str(gcfg.get("mode") or "live"), bool(gcfg.get("webhook_enabled") and gcfg.get("webhook_secret")))
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
@@ -506,6 +559,14 @@ async def seller_plan_gateway_callback(update: Update, context: ContextTypes.DEF
     plan = await get_paid_plan(plan_id)
     if not plan:
         await q.answer("Plan unavailable", show_alert=True)
+        return
+    if gateway == "instent":
+        context.user_data["instent_seller_plan_checkout"] = {
+            "plan_id": str(plan_id), "request_type": str(request_type),
+        }
+        await q.message.reply_text(
+            "📧 Instent Payment Details\n\nPlease send your email and 10-digit mobile number in this format:\n\nEMAIL | MOBILE\n\nExample: name@example.com | 9876543210\n\nThese details are required by the payment provider to create your payment."
+        )
         return
     tx = await create_gateway_transaction(
         scope="owner",
